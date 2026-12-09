@@ -15,8 +15,12 @@ export interface TfBlock {
   endLine: number;
   /** Top-level attributes, whitespace-collapsed and truncated for display. */
   attrs: Record<string, string>;
+  /** Flattened nested block attributes (`rules.rule.delay_in_minutes`), used for search & exact diffs. */
+  nestedAttrs?: Record<string, string>;
   /** Addresses referenced from expressions (unfiltered; resolved in buildGraph). */
   refs: string[];
+  /** Module output references (`module.<name>.<output>`), used for cross-module wiring. */
+  moduleOutputRefs?: string[];
   /** Addresses referenced from `depends_on`. */
   dependsOn: string[];
   multi?: 'for_each' | 'count';
@@ -60,6 +64,7 @@ export interface GraphNode {
   line: number;
   endLine: number;
   attrs: Record<string, string>;
+  nestedAttrs?: Record<string, string>;
   multi?: 'for_each' | 'count';
   source?: string;
   bodyHash?: string;
@@ -71,7 +76,7 @@ export interface GraphEdge {
   id: string;
   from: string;
   to: string;
-  kind: 'ref' | 'depends_on';
+  kind: 'ref' | 'depends_on' | 'module';
   diffStatus?: EdgeDiffStatus;
 }
 

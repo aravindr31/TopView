@@ -485,6 +485,7 @@ export function parseTerraformFile(src: string, file: string, dir: string): Pars
           endLine: lineOf(q + 1 + Math.max(a.start, a.end - 1)),
           attrs: { [a.key]: clip(a.expr) },
           refs: extractRefs(code),
+          moduleOutputRefs: modOuts.length ? modOuts : undefined,
           dependsOn: [],
           bodyHash: hashBody(a.expr),
         });
@@ -519,9 +520,11 @@ export function parseTerraformFile(src: string, file: string, dir: string): Pars
     const attrs = splitAttributes(body);
     const attrMap: Record<string, string> = {};
     for (const a of attrs) attrMap[a.key] = clip(a.expr);
+    const nestedAttrs = collectNestedAttrs(body);
     const dep = attrs.find((a) => a.key === 'depends_on');
     const sourceAttr = attrs.find((a) => a.key === 'source');
     const exprCode = codeOnly(dep ? body.slice(0, dep.start) + body.slice(dep.end) : body);
+    const modOuts = extractModuleOutputRefs(exprCode);
 
     blocks.push({
       id,
@@ -533,8 +536,10 @@ export function parseTerraformFile(src: string, file: string, dir: string): Pars
       line: startLine,
       endLine,
       attrs: attrMap,
+      nestedAttrs: Object.keys(nestedAttrs).length ? nestedAttrs : undefined,
       // depends_on is analysed separately so those edges can be drawn as explicit dependencies
       refs: extractRefs(exprCode),
+      moduleOutputRefs: modOuts.length ? modOuts : undefined,
       dependsOn: dep ? extractRefs(codeOnly(dep.expr)) : [],
       multi: attrs.some((a) => a.key === 'for_each') ? 'for_each' : attrs.some((a) => a.key === 'count') ? 'count' : undefined,
       source: kind === 'module' && sourceAttr ? unquote(sourceAttr.expr) : undefined,

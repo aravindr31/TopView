@@ -84,7 +84,9 @@ async function main() {
     assert.equal(byId.get('.|dynatrace_management_zone_v2.mz')?.diff?.status, 'impacted');
     assert.deepEqual(byId.get('.|dynatrace_management_zone_v2.mz')?.diff?.impactedBy, ['.|var.env']);
     assert.equal(byId.get('.|dynatrace_alerting.alerts')?.diff?.status, 'modified');
-    assert.equal(byId.get('.|dynatrace_alerting.alerts')?.diff?.nestedChanged, true);
+    assert.deepEqual(byId.get('.|dynatrace_alerting.alerts')?.diff?.attrDiffs, [
+      { key: 'rules.rule.delay_in_minutes', kind: 'changed', before: '0', after: '5' },
+    ]);
     assert.equal(byId.get('.|dynatrace_slack_notification.slack')?.diff?.status, 'added');
     assert.equal(byId.get('.|dynatrace_slo_v2.old_slo')?.diff?.status, 'removed');
     assert.equal(byId.get('.|dynatrace_service_anomalies_v2.unrelated')?.diff?.status, 'unchanged');
@@ -167,6 +169,40 @@ async function main() {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  await test('cross-module inputs/outputs propagate impact across module boundaries', () => {
+    const make = (envDefault: string) =>
+      graphFromFiles({
+        'main.tf': `
+          variable "env" { default = "${envDefault}" }
+          module "net" {
+            source = "./modules/net"
+            env    = var.env
+          }
+          resource "dynatrace_alerting" "main" {
+            name = module.net.zone_id
+          }
+        `,
+        'modules/net/main.tf': `
+          variable "env" {}
+          resource "dynatrace_management_zone_v2" "zone" {
+            name = var.env
+          }
+          output "zone_id" {
+            value = dynatrace_management_zone_v2.zone.id
+          }
+        `,
+      });
+
+    const diff = diffGraphs(make('dev'), make('prod'), 'main', 'feat');
+    const byId = new Map(diff.nodes.map((n) => [n.id, n]));
+    assert.equal(byId.get('.|var.env')?.diff?.status, 'modified');
+    assert.equal(byId.get('.|module.net')?.diff?.status, 'impacted');
+    assert.equal(byId.get('modules/net|var.env')?.diff?.status, 'impacted');
+    assert.equal(byId.get('modules/net|dynatrace_management_zone_v2.zone')?.diff?.status, 'impacted');
+    assert.equal(byId.get('modules/net|output.zone_id')?.diff?.status, 'impacted');
+    assert.equal(byId.get('.|dynatrace_alerting.main')?.diff?.status, 'impacted');
   });
 
   console.log(`\n${passed} tests passed`);

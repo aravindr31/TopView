@@ -48,7 +48,10 @@ export function diffGraphs(base: GraphData, target: GraphData, baseRef: string, 
     }
     if (!b || !t) continue;
 
-    const attrDiffs = diffAttrs(b.attrs, t.attrs);
+    const attrDiffs = diffAttrs(
+      { ...b.nestedAttrs, ...b.attrs },
+      { ...t.nestedAttrs, ...t.attrs },
+    );
     const multiChanged = b.multi !== t.multi ? { before: b.multi, after: t.multi } : undefined;
     const sourceChanged = b.source !== t.source ? { before: b.source, after: t.source } : undefined;
     const fileChanged = b.file !== t.file ? { before: b.file, after: t.file } : undefined;

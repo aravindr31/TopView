@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import rulesJson from './dynatraceRules.json';
 import type { GraphData, GraphEdge, GraphNode, GroupInfo, TfBlock } from './types';
 
@@ -15,6 +16,7 @@ interface RuleFile {
 
 const rules = rulesJson as RuleFile;
 const compiled = rules.groups.map((g) => ({ ...g, res: (g.match ?? []).map((m) => new RegExp(m)) }));
+const MODULE_META_ATTRS = new Set(['source', 'version', 'providers', 'depends_on', 'count', 'for_each']);
 
 export function groupFor(b: Pick<TfBlock, 'kind' | 'type'>): string {
   if (b.kind === 'resource' && b.type) {
@@ -25,6 +27,13 @@ export function groupFor(b: Pick<TfBlock, 'kind' | 'type'>): string {
 }
 
 const nodeId = (dir: string, address: string) => `${dir}|${address}`;
+
+export function resolveLocalModuleDir(callerDir: string, source?: string): string | null {
+  if (!source || (!source.startsWith('./') && !source.startsWith('../'))) return null;
+  const joined = callerDir === '.' ? source : path.posix.join(callerDir, source);
+  const norm = path.posix.normalize(joined).replace(/\/+$/, '');
+  return norm === '' ? '.' : norm;
+}
 
 function describe(b: TfBlock): { label: string; sub: string } {
   switch (b.kind) {
@@ -57,6 +66,7 @@ export function buildGraph(input: TfBlock[]): GraphData {
     line: b.line,
     endLine: b.endLine,
     attrs: b.attrs,
+    nestedAttrs: b.nestedAttrs,
     multi: b.multi,
     source: b.source,
     bodyHash: b.bodyHash,
@@ -64,16 +74,43 @@ export function buildGraph(input: TfBlock[]): GraphData {
 
   const edges: GraphEdge[] = [];
   const seen = new Set<string>();
+  const addEdge = (from: string, to: string, kind: GraphEdge['kind']) => {
+    if (from === to) return;
+    const key = `${from}>${to}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    edges.push({ id: key, from, to, kind });
+  };
+
   for (const b of blocks) {
     const to = nodeId(b.dir, b.id);
     const explicit = new Set(b.dependsOn);
     for (const ref of new Set([...b.refs, ...b.dependsOn])) {
       const from = nodeId(b.dir, ref);
-      if (from === to || !byKey.has(from)) continue;
-      const key = `${from}>${to}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      edges.push({ id: key, from, to, kind: explicit.has(ref) && !b.refs.includes(ref) ? 'depends_on' : 'ref' });
+      if (!byKey.has(from)) continue;
+      addEdge(from, to, explicit.has(ref) && !b.refs.includes(ref) ? 'depends_on' : 'ref');
+    }
+
+    if (b.kind === 'module') {
+      const targetDir = resolveLocalModuleDir(b.dir, b.source);
+      if (targetDir) {
+        for (const attrKey of Object.keys(b.attrs)) {
+          if (MODULE_META_ATTRS.has(attrKey)) continue;
+          const varId = nodeId(targetDir, `var.${attrKey}`);
+          if (byKey.has(varId)) addEdge(to, varId, 'module');
+        }
+      }
+    }
+
+    if (b.moduleOutputRefs?.length) {
+      for (const outRef of b.moduleOutputRefs) {
+        const [, modName, outName] = outRef.split('.');
+        const modBlock = byKey.get(nodeId(b.dir, `module.${modName}`));
+        const targetDir = resolveLocalModuleDir(b.dir, modBlock?.source);
+        if (!targetDir) continue;
+        const outId = nodeId(targetDir, `output.${outName}`);
+        if (byKey.has(outId)) addEdge(outId, to, 'module');
+      }
     }
   }
 

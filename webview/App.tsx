@@ -43,6 +43,18 @@ const DIFF_LABELS: Record<Exclude<NodeDiffStatus, 'unchanged'>, string> = {
 
 const refLabel = (ref: string) => (ref === WORKING_TREE_REF ? 'Working Tree' : ref);
 
+function resolveModuleDir(callerDir: string, source?: string): string | null {
+  if (!source || (!source.startsWith('./') && !source.startsWith('../'))) return null;
+  const parts = (callerDir === '.' ? source : `${callerDir}/${source}`).split('/');
+  const out: string[] = [];
+  for (const p of parts) {
+    if (!p || p === '.') continue;
+    if (p === '..') out.pop();
+    else out.push(p);
+  }
+  return out.length ? out.join('/') : '.';
+}
+
 function TfNodeView({ data }: NodeProps<TfFlowNode>) {
   const { n, color, state, inCompare } = data;
   const diffStatus = n.diff?.status;
@@ -99,7 +111,8 @@ function useColorMode() {
 const matches = (n: GraphNode, q: string) =>
   n.label.toLowerCase().includes(q) ||
   n.sub.toLowerCase().includes(q) ||
-  Object.values(n.attrs).some((v) => v.toLowerCase().includes(q));
+  Object.values(n.attrs).some((v) => v.toLowerCase().includes(q)) ||
+  Object.values(n.nestedAttrs ?? {}).some((v) => v.toLowerCase().includes(q));
 
 function pickDefaultBase(info: BranchesInfo): string {
   const preferred = ['main', 'master', 'develop'];
@@ -251,6 +264,8 @@ function Shell() {
         } else if (!related) {
           opacity = 0.35;
         }
+      } else if (e.kind === 'module') {
+        stroke = '#c58f5a';
       }
       if (active) stroke = 'var(--vscode-focusBorder, #4aa8e0)';
 
@@ -299,8 +314,13 @@ function Shell() {
 
   const pickNode = (id: string) => {
     const target = nodeById.get(id);
-    if (target && hidden.includes(target.group)) {
-      setHidden((h) => h.filter((x) => x !== target.group));
+    if (target) {
+      if (hidden.includes(target.group)) {
+        setHidden((h) => h.filter((x) => x !== target.group));
+      }
+      if (dir !== '*' && target.dir !== dir) {
+        setDir('*');
+      }
     }
     setSelected(id);
     setFocusId(id);
@@ -310,6 +330,8 @@ function Shell() {
 
   const counts = graph.compare?.counts;
   const affectedCount = counts ? counts.added + counts.modified + counts.removed + counts.impacted : 0;
+  const selectedModDir =
+    selectedNode?.kind === 'module' ? resolveModuleDir(selectedNode.dir, selectedNode.source) : null;
 
   return (
     <div className="shell">
@@ -558,6 +580,11 @@ function Shell() {
                   View file diff
                 </button>
               )}
+              {selectedModDir && graph.dirs.includes(selectedModDir) && (
+                <button className="secondary" onClick={() => setDir(selectedModDir)}>
+                  Focus module
+                </button>
+              )}
             </div>
 
             {selectedNode.diff?.status === 'modified' && (
@@ -636,6 +663,19 @@ function Shell() {
                 </div>
               ))}
             </dl>
+            {selectedNode.nestedAttrs && Object.keys(selectedNode.nestedAttrs).length > 0 && (
+              <>
+                <h3>Nested attributes</h3>
+                <dl>
+                  {Object.entries(selectedNode.nestedAttrs).map(([k, v]) => (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd>{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
           </aside>
         )}
       </main>

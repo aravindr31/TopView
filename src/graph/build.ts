@@ -1,6 +1,7 @@
 import * as path from 'node:path';
+import { annotateDiagnostics } from './diagnostics';
 import rulesJson from './dynatraceRules.json';
-import type { GraphData, GraphEdge, GraphNode, GroupInfo, TfBlock } from './types';
+import type { GraphData, GraphEdge, GraphNode, GroupInfo, TfBlock, TfvarValue } from './types';
 
 interface RuleGroup {
   name: string;
@@ -16,6 +17,7 @@ interface RuleFile {
 
 const rules = rulesJson as RuleFile;
 const compiled = rules.groups.map((g) => ({ ...g, res: (g.match ?? []).map((m) => new RegExp(m)) }));
+
 const MODULE_META_ATTRS = new Set(['source', 'version', 'providers', 'depends_on', 'count', 'for_each']);
 
 export function groupFor(b: Pick<TfBlock, 'kind' | 'type'>): string {
@@ -48,7 +50,12 @@ function describe(b: TfBlock): { label: string; sub: string } {
   }
 }
 
-export function buildGraph(input: TfBlock[]): GraphData {
+export interface BuildGraphOptions {
+  configRefsByDir?: Map<string, string[]>;
+  tfvars?: Record<string, TfvarValue[]>;
+}
+
+export function buildGraph(input: TfBlock[], options?: BuildGraphOptions): GraphData {
   const blocks = [...input].sort(
     (a, b) => a.dir.localeCompare(b.dir) || a.file.localeCompare(b.file) || a.line - b.line,
   );
@@ -87,10 +94,11 @@ export function buildGraph(input: TfBlock[]): GraphData {
     const explicit = new Set(b.dependsOn);
     for (const ref of new Set([...b.refs, ...b.dependsOn])) {
       const from = nodeId(b.dir, ref);
-      if (!byKey.has(from)) continue;
+      if (!byKey.has(from)) continue; // only edges between declared objects in the same module
       addEdge(from, to, explicit.has(ref) && !b.refs.includes(ref) ? 'depends_on' : 'ref');
     }
 
+    // Wire local module inputs: module.<x> -> <targetDir>|var.<input>
     if (b.kind === 'module') {
       const targetDir = resolveLocalModuleDir(b.dir, b.source);
       if (targetDir) {
@@ -102,6 +110,7 @@ export function buildGraph(input: TfBlock[]): GraphData {
       }
     }
 
+    // Wire module output references: <targetDir>|output.<out> -> consumer
     if (b.moduleOutputRefs?.length) {
       for (const outRef of b.moduleOutputRefs) {
         const [, modName, outName] = outRef.split('.');
@@ -114,7 +123,15 @@ export function buildGraph(input: TfBlock[]): GraphData {
     }
   }
 
+  const diagnosticsSummary = annotateDiagnostics(blocks, nodes, edges, options?.configRefsByDir);
   const groups: GroupInfo[] = rules.groups.map((g) => ({ name: g.name, color: g.color }));
   const dirs = [...new Set(blocks.map((b) => b.dir))].sort();
-  return { nodes, edges, groups, dirs };
+  return {
+    nodes,
+    edges,
+    groups,
+    dirs,
+    diagnosticsSummary,
+    tfvars: options?.tfvars && Object.keys(options.tfvars).length ? options.tfvars : undefined,
+  };
 }

@@ -53,6 +53,19 @@ export interface NodeDiff {
   baseLine?: number;
 }
 
+export type DiagnosticKind = 'unused' | 'brokenRef' | 'cycle';
+
+export interface NodeDiagnostic {
+  kind: DiagnosticKind;
+  message: string;
+  ref?: string;
+}
+
+export interface TfvarValue {
+  file: string;
+  value: string;
+}
+
 export interface GraphNode {
   id: string; // `${dir}|${address}`
   label: string;
@@ -69,6 +82,7 @@ export interface GraphNode {
   source?: string;
   bodyHash?: string;
   diff?: NodeDiff;
+  diagnostics?: NodeDiagnostic[];
 }
 
 /** `from` is the dependency (upstream); `to` is the thing that references it. */
@@ -97,4 +111,6 @@ export interface GraphData {
   groups: GroupInfo[];
   dirs: string[];
   compare?: CompareMeta;
+  tfvars?: Record<string, TfvarValue[]>;
+  diagnosticsSummary?: Record<DiagnosticKind, number>;
 }

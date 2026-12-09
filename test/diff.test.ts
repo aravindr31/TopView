@@ -6,7 +6,8 @@ import * as path from 'node:path';
 import { discoverGitRepo, listGitRefs, readFileAtRef, readTfFilesAtRef } from '../src/git/repo';
 import { buildGraph } from '../src/graph/build';
 import { diffGraphs } from '../src/graph/diff';
-import { parseTerraform } from '../src/parser/hcl';
+import { parseTerraform, parseTerraformFile } from '../src/parser/hcl';
+import { parseTfvars } from '../src/parser/tfvars';
 import { filterGraph } from '../webview/graph';
 
 let passed = 0;
@@ -203,6 +204,34 @@ async function main() {
     assert.equal(byId.get('modules/net|dynatrace_management_zone_v2.zone')?.diff?.status, 'impacted');
     assert.equal(byId.get('modules/net|output.zone_id')?.diff?.status, 'impacted');
     assert.equal(byId.get('.|dynatrace_alerting.main')?.diff?.status, 'impacted');
+  });
+
+  await test('tfvars parser and static diagnostics work together', () => {
+    const parsed = parseTerraformFile(
+      `
+      provider "dynatrace" { dt_env_url = var.provider_url }
+      variable "provider_url" {}
+      variable "unused_var" {}
+      resource "dynatrace_alerting" "a" {
+        name            = "a"
+        management_zone = dynatrace_management_zone_v2.missing.id
+      }
+      `,
+      'main.tf',
+      '.',
+    );
+    const configRefsByDir = new Map<string, string[]>([['.', parsed.configRefs]]);
+    const hclVars = parseTfvars('provider_url = "https://env.example.com"\n', 'prod.tfvars');
+    assert.equal(hclVars.provider_url, '"https://env.example.com"');
+
+    const g = buildGraph(parsed.blocks, {
+      configRefsByDir,
+      tfvars: { '.|var.provider_url': [{ file: 'prod.tfvars', value: hclVars.provider_url }] },
+    });
+    const byId = new Map(g.nodes.map((n) => [n.id, n]));
+    assert.equal(byId.get('.|var.provider_url')?.diagnostics, undefined);
+    assert.equal(byId.get('.|var.unused_var')?.diagnostics?.[0]?.kind, 'unused');
+    assert.equal(byId.get('.|dynatrace_alerting.a')?.diagnostics?.[0]?.kind, 'brokenRef');
   });
 
   console.log(`\n${passed} tests passed`);

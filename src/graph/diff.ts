@@ -25,6 +25,10 @@ function diffAttrs(before: Record<string, string>, after: Record<string, string>
   return diffs;
 }
 
+/**
+ * Compare two Terraform dependency graphs (`base` -> `target`) and propagate
+ * downstream blast-radius impact from every added, removed, or modified node.
+ */
 export function diffGraphs(base: GraphData, target: GraphData, baseRef: string, targetRef: string): GraphData {
   const baseById = new Map(base.nodes.map((n) => [n.id, n]));
   const targetById = new Map(target.nodes.map((n) => [n.id, n]));
@@ -90,6 +94,8 @@ export function diffGraphs(base: GraphData, target: GraphData, baseRef: string, 
     edges.push({ ...edge, diffStatus });
   }
 
+  // Propagate downstream impact across the combined graph so changes to
+  // variables, locals, removed blocks, or modified resources surface their blast radius.
   const downstream = new Map<string, string[]>();
   for (const e of edges) {
     const list = downstream.get(e.from);
@@ -147,6 +153,8 @@ export function diffGraphs(base: GraphData, target: GraphData, baseRef: string, 
     edges,
     groups,
     dirs,
+    tfvars: target.tfvars,
+    diagnosticsSummary: target.diagnosticsSummary,
     compare: { baseRef, targetRef, counts },
   };
 }

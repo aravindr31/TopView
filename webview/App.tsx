@@ -59,6 +59,8 @@ function TfNodeView({ data }: NodeProps<TfFlowNode>) {
   const { n, color, state, inCompare } = data;
   const diffStatus = n.diff?.status;
   const diffClass = inCompare && diffStatus ? `diff-${diffStatus}` : '';
+  const hasErrorDiag = n.diagnostics?.some((d) => d.kind === 'brokenRef' || d.kind === 'cycle');
+  const hasDiag = !!n.diagnostics?.length;
   return (
     <div
       className={`tf-node ${state} ${diffClass}`.trim()}
@@ -71,8 +73,16 @@ function TfNodeView({ data }: NodeProps<TfFlowNode>) {
         <div className="tf-label">{n.label}</div>
         <div className="tf-sub">{n.sub}</div>
       </div>
-      {(n.multi || (inCompare && diffStatus && diffStatus !== 'unchanged')) && (
+      {(n.multi || hasDiag || (inCompare && diffStatus && diffStatus !== 'unchanged')) && (
         <div className="tf-badges">
+          {hasDiag && (
+            <span
+              className={`diag-pill ${hasErrorDiag ? 'error' : 'warn'}`}
+              title={n.diagnostics!.map((d) => d.message).join('\n')}
+            >
+              ⚠
+            </span>
+          )}
           {inCompare && diffStatus && diffStatus !== 'unchanged' && (
             <span className={`diff-pill ${diffStatus}`}>{DIFF_LABELS[diffStatus]}</span>
           )}
@@ -139,6 +149,7 @@ function Shell() {
   const [baseRef, setBaseRef] = useState('');
   const [targetRef, setTargetRef] = useState(WORKING_TREE_REF);
   const [onlyChanged, setOnlyChanged] = useState(false);
+  const [onlyIssues, setOnlyIssues] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -187,8 +198,8 @@ function Shell() {
   const colors = useMemo(() => new Map((graph?.groups ?? []).map((g) => [g.name, g.color])), [graph]);
   const nodeById = useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
   const visible = useMemo(
-    () => (graph ? filterGraph(graph, new Set(hidden), dir, onlyChanged) : null),
-    [graph, hidden, dir, onlyChanged],
+    () => (graph ? filterGraph(graph, new Set(hidden), dir, onlyChanged, onlyIssues) : null),
+    [graph, hidden, dir, onlyChanged, onlyIssues],
   );
   const layout = useMemo(
     () => (visible && graph ? layoutGraph(visible, graph.groups.map((g) => g.name)) : null),
@@ -332,6 +343,9 @@ function Shell() {
   const affectedCount = counts ? counts.added + counts.modified + counts.removed + counts.impacted : 0;
   const selectedModDir =
     selectedNode?.kind === 'module' ? resolveModuleDir(selectedNode.dir, selectedNode.source) : null;
+  const diagSummary = graph.diagnosticsSummary;
+  const totalIssues = diagSummary ? diagSummary.brokenRef + diagSummary.cycle + diagSummary.unused : 0;
+  const selectedTfvars = selectedNode ? graph.tfvars?.[selectedNode.id] : undefined;
 
   return (
     <div className="shell">
@@ -360,6 +374,16 @@ function Shell() {
         >
           {inCompare ? 'Exit compare' : 'Compare branches'}
         </button>
+        {totalIssues > 0 && (
+          <button
+            className={`issues-btn ${onlyIssues ? 'active' : ''}`}
+            aria-pressed={onlyIssues}
+            title={`Broken refs: ${diagSummary!.brokenRef}, Cycles: ${diagSummary!.cycle}, Unused: ${diagSummary!.unused}`}
+            onClick={() => setOnlyIssues((v) => !v)}
+          >
+            ⚠ {totalIssues} issue{totalIssues === 1 ? '' : 's'}
+          </button>
+        )}
         <span className="count">
           {visible?.nodes.length ?? 0} shown, {visible?.edges.length ?? 0} links
         </span>
@@ -498,10 +522,11 @@ function Shell() {
           <div className="empty">
             No Terraform files found in this workspace. Open a folder that contains .tf files and choose Refresh.
           </div>
-        ) : visible && visible.nodes.length === 0 && onlyChanged && graph.compare ? (
+        ) : visible && visible.nodes.length === 0 && (onlyChanged || onlyIssues) ? (
           <div className="empty">
-            No changes or downstream impact found between {refLabel(graph.compare.baseRef)} and{' '}
-            {refLabel(graph.compare.targetRef)}.
+            {onlyIssues
+              ? 'No unused blocks, broken references, or dependency cycles in this view.'
+              : `No changes or downstream impact found between ${refLabel(graph.compare!.baseRef)} and ${refLabel(graph.compare!.targetRef)}.`}
           </div>
         ) : (
           <ReactFlow
@@ -586,6 +611,33 @@ function Shell() {
                 </button>
               )}
             </div>
+
+            {selectedNode.diagnostics?.length ? (
+              <div className="diff-section">
+                <h3>Health Diagnostics</h3>
+                <ul className="diag-list">
+                  {selectedNode.diagnostics.map((d, i) => (
+                    <li key={i} className={d.kind}>
+                      ⚠ {d.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {selectedTfvars?.length ? (
+              <div className="diff-section">
+                <h3>.tfvars values</h3>
+                <dl>
+                  {selectedTfvars.map((tv) => (
+                    <div key={tv.file}>
+                      <dt>{tv.file}</dt>
+                      <dd>{tv.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ) : null}
 
             {selectedNode.diff?.status === 'modified' && (
               <div className="diff-section">

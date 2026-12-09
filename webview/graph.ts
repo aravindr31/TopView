@@ -15,10 +15,19 @@ export interface Visible {
 }
 
 /** Apply the directory filter and group visibility; edges through hidden nodes are bridged. */
-export function filterGraph(g: GraphData, hidden: Set<string>, dir: string, onlyChanged = false): Visible {
+export function filterGraph(
+  g: GraphData,
+  hidden: Set<string>,
+  dir: string,
+  onlyChanged = false,
+  onlyIssues = false,
+): Visible {
   let nodes = g.nodes.filter((n) => dir === '*' || n.dir === dir);
   if (onlyChanged && g.compare) {
     nodes = nodes.filter((n) => n.diff && n.diff.status !== 'unchanged');
+  }
+  if (onlyIssues) {
+    nodes = nodes.filter((n) => !!n.diagnostics?.length);
   }
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const upstream = new Map<string, GraphEdge[]>();

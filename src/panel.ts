@@ -11,8 +11,9 @@ import {
 } from './git/repo';
 import { buildGraph } from './graph/build';
 import { diffGraphs } from './graph/diff';
-import type { GraphData, TfBlock } from './graph/types';
-import { parseTerraform } from './parser/hcl';
+import type { GraphData, TfBlock, TfvarValue } from './graph/types';
+import { parseTerraformFile } from './parser/hcl';
+import { parseTfvars } from './parser/tfvars';
 
 type FromWebview =
   | { type: 'ready' }
@@ -22,6 +23,34 @@ type FromWebview =
   | { type: 'compare'; baseRef: string; targetRef: string }
   | { type: 'exitCompare' }
   | { type: 'diffFile'; baseFile?: string; targetFile: string; line: number; baseRef: string; targetRef: string };
+
+function buildGraphFromEntries(entries: { rel: string; content: string }[]): GraphData {
+  const blocks: TfBlock[] = [];
+  const configRefsByDir = new Map<string, string[]>();
+  const tfvars: Record<string, TfvarValue[]> = {};
+
+  const sorted = [...entries].sort((a, b) => a.rel.localeCompare(b.rel));
+  for (const entry of sorted) {
+    const dir = path.posix.dirname(entry.rel);
+    if (entry.rel.endsWith('.tf')) {
+      const parsed = parseTerraformFile(entry.content, entry.rel, dir);
+      blocks.push(...parsed.blocks);
+      if (parsed.configRefs.length) {
+        const prev = configRefsByDir.get(dir);
+        if (prev) prev.push(...parsed.configRefs);
+        else configRefsByDir.set(dir, [...parsed.configRefs]);
+      }
+    } else if (entry.rel.endsWith('.tfvars') || entry.rel.endsWith('.tfvars.json')) {
+      const vars = parseTfvars(entry.content, entry.rel);
+      for (const [k, value] of Object.entries(vars)) {
+        const key = `${dir}|var.${k}`;
+        (tfvars[key] ??= []).push({ file: entry.rel, value });
+      }
+    }
+  }
+
+  return buildGraph(blocks, { configRefsByDir, tfvars });
+}
 
 export class TeraviewPanel {
   static current: TeraviewPanel | undefined;
@@ -58,7 +87,7 @@ export class TeraviewPanel {
   ) {
     panel.webview.html = this.html();
 
-    const watcher = vscode.workspace.createFileSystemWatcher('**/*.tf');
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*.{tf,tfvars,tfvars.json}');
     this.disposables.push(
       watcher,
       watcher.onDidChange(() => this.scheduleRefresh()),
@@ -72,17 +101,21 @@ export class TeraviewPanel {
   }
 
   private async readWorkingGraph(): Promise<GraphData> {
-    const uris = await vscode.workspace.findFiles('**/*.tf', '**/{.terraform,node_modules,.git}/**', 5000);
+    const uris = await vscode.workspace.findFiles(
+      '**/*.{tf,tfvars,tfvars.json}',
+      '**/{.terraform,node_modules,.git}/**',
+      5000,
+    );
     const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
-    const blocks: TfBlock[] = [];
+    const entries: { rel: string; content: string }[] = [];
     this.files.clear();
 
     await Promise.all(
       uris.map(async (uri) => {
         const rel = vscode.workspace.asRelativePath(uri, multiRoot).replace(/\\/g, '/');
         try {
-          const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
-          blocks.push(...parseTerraform(text, rel, path.posix.dirname(rel)));
+          const content = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+          entries.push({ rel, content });
           this.files.set(rel, uri);
         } catch (err) {
           console.warn(`[teraview] could not read ${rel}:`, err);
@@ -90,7 +123,7 @@ export class TeraviewPanel {
       }),
     );
 
-    return buildGraph(blocks);
+    return buildGraphFromEntries(entries);
   }
 
   private async buildGraphForRef(ref: string, workingGraph?: GraphData): Promise<GraphData> {
@@ -107,12 +140,8 @@ export class TeraviewPanel {
     if (!this.repo) {
       throw new Error('This workspace is not inside a Git repository.');
     }
-    const tfFiles = await readTfFilesAtRef(this.repo.gitRoot, this.repo.scopePrefix, ref, this.repo.wsPrefix);
-    const blocks: TfBlock[] = [];
-    for (const f of tfFiles) {
-      blocks.push(...parseTerraform(f.content, f.rel, path.posix.dirname(f.rel)));
-    }
-    return buildGraph(blocks);
+    const tfFiles = await readTfFilesAtRef(this.repo.gitRoot, this.repo.scopePrefix, ref, this.repo.wsPrefix, true);
+    return buildGraphFromEntries(tfFiles.map((f) => ({ rel: f.rel, content: f.content })));
   }
 
   private async sendBranches() {

@@ -3,6 +3,8 @@
 src/**
 webview/**
 test/**
+scripts/**
+release-notes.md
 fixtures/**
 node_modules/**
 esbuild.mjs

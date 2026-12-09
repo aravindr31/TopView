@@ -3,8 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - '.github/workflows/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 concurrency:
@@ -17,6 +25,7 @@ permissions:
 jobs:
   verify:
     name: Build & Test (Node ${{ matrix.node }})
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

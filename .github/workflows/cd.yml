@@ -2,26 +2,31 @@ name: CD
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - '.github/workflows/**'
   workflow_dispatch:
-    inputs:
-      publish_marketplace:
-        description: Publish to VS Code Marketplace (requires VSCE_PAT secret)
-        type: boolean
-        default: false
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Package & Release
+    name: Auto-Version, Package & GitHub Release
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for tags & changelog)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -32,43 +37,41 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Typecheck & test
+        run: npm run typecheck && npm run build && npm test
 
-      - name: Run tests
-        run: npm run build && npm test
+      - name: Bump version & generate changelog
+        id: release
+        run: node scripts/release.mjs
 
       - name: Package production VSIX
-        run: |
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG_VERSION="${GITHUB_REF_NAME#v}"
-            node esbuild.mjs --production
-            npx vsce package --no-dependencies --allow-missing-repository --skip-license --no-git-tag-version "$TAG_VERSION"
-          else
-            npm run package
-          fi
+        if: steps.release.outputs.released == 'true'
+        run: npm run package && node test/webview.smoke.cjs
 
-      - name: Verify production bundle
-        run: node test/webview.smoke.cjs
+      - name: Commit version bump, changelog & push tag
+        if: steps.release.outputs.released == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json CHANGELOG.md
+          git commit -m "chore(release): ${{ steps.release.outputs.tag }} [skip ci]"
+          git tag -a "${{ steps.release.outputs.tag }}" -m "Release ${{ steps.release.outputs.tag }}"
+          git push origin HEAD:main
+          git push origin "${{ steps.release.outputs.tag }}"
 
       - name: Upload VSIX artifact
+        if: steps.release.outputs.released == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: topview-release-vsix
+          name: topview-${{ steps.release.outputs.version }}-vsix
           path: '*.vsix'
           retention-days: 30
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: steps.release.outputs.released == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          name: TopView ${{ steps.release.outputs.tag }}
+          body_path: release-notes.md
           files: '*.vsix'
-          generate_release_notes: true
-
-      - name: Publish to VS Code Marketplace
-        if: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.publish_marketplace) && env.VSCE_PAT != '' }}
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: |
-          VSIX_FILE="$(ls -1 *.vsix | head -n 1)"
-          npx vsce publish --packagePath "$VSIX_FILE" -p "$VSCE_PAT"

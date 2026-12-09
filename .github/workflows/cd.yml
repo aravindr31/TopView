@@ -43,24 +43,13 @@ jobs:
       - name: Typecheck & test
         run: npm run typecheck && npm run build && npm test
 
-      - name: Bump version & generate changelog
+      - name: Bump version & generate release notes
         id: release
         run: node scripts/release.mjs
 
       - name: Package production VSIX
         if: steps.release.outputs.released == 'true'
         run: npm run package && node test/webview.smoke.cjs
-
-      - name: Commit version bump, changelog & push tag
-        if: steps.release.outputs.released == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json CHANGELOG.md
-          git commit -m "chore(release): ${{ steps.release.outputs.tag }} [skip ci]"
-          git tag -a "${{ steps.release.outputs.tag }}" -m "Release ${{ steps.release.outputs.tag }}"
-          git push origin HEAD:main
-          git push origin "${{ steps.release.outputs.tag }}"
 
       - name: Upload VSIX artifact
         if: steps.release.outputs.released == 'true'
@@ -75,6 +64,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: TopView ${{ steps.release.outputs.tag }}
           body_path: release-notes.md
           files: '*.vsix'

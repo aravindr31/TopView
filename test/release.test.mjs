@@ -91,6 +91,17 @@ test('runRelease bumps package.json, package-lock.json, and prepends CHANGELOG.m
 
     const changelog = fs.readFileSync(path.join(tmp, 'CHANGELOG.md'), 'utf8');
     assert.ok(changelog.indexOf('## v0.1.1') < changelog.indexOf('## v0.1.0'), 'newest release should be first');
+
+    // Also verify tag-based versioning when package.json on main stays behind (PR-protected main)
+    git(['tag', '-a', 'v0.1.1', '-m', 'v0.1.1']);
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ name: 'topview', version: '0.0.1' }, null, 2));
+    fs.writeFileSync(path.join(tmp, 'feat.txt'), 'new feature');
+    git(['add', '.']);
+    git(['commit', '-m', 'feat: add tag-based version test']);
+    const r3 = runRelease({ cwd: tmp, date: new Date('2026-12-11T00:00:00Z') });
+    assert.equal(r3.released, true);
+    assert.equal(r3.previousVersion, '0.1.1');
+    assert.equal(r3.version, '0.2.0');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

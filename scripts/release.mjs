@@ -92,10 +92,20 @@ function git(cwd, args) {
 
 function getLastTag(cwd) {
   try {
-    return git(cwd, ['describe', '--tags', '--abbrev=0']);
+    const out = git(cwd, ['tag', '--merged', 'HEAD', '--list', 'v*', '--sort=-v:refname']);
+    return out.split('\n')[0]?.trim() || null;
   } catch {
     return null;
   }
+}
+
+function compareSemver(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
 }
 
 function getCommitsSince(cwd, lastTag) {
@@ -127,7 +137,11 @@ export function runRelease({ cwd = process.cwd(), date = new Date(), dryRun = fa
   }
 
   const bump = determineBump(commits);
-  const previousVersion = pkg.version;
+  const tagVersion = lastTag ? lastTag.replace(/^v/, '') : null;
+  const previousVersion =
+    tagVersion && /^\d+\.\d+\.\d+$/.test(tagVersion) && compareSemver(tagVersion, pkg.version) > 0
+      ? tagVersion
+      : pkg.version;
   const nextVersion = bumpSemver(previousVersion, bump);
   const dateStr = date.toISOString().slice(0, 10);
   const section = formatChangelogSection(nextVersion, dateStr, commits);

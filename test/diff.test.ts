@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { discoverGitRepo, listGitRefs, readFileAtRef, readTfFilesAtRef } from '../src/git/repo';
 import { buildGraph } from '../src/graph/build';
 import { diffGraphs } from '../src/graph/diff';
+import { applyPlanOverlay } from '../src/graph/plan';
 import { parseTerraform, parseTerraformFile } from '../src/parser/hcl';
 import { parseTfvars } from '../src/parser/tfvars';
 import { filterGraph } from '../webview/graph';
@@ -232,6 +233,31 @@ async function main() {
     assert.equal(byId.get('.|var.provider_url')?.diagnostics, undefined);
     assert.equal(byId.get('.|var.unused_var')?.diagnostics?.[0]?.kind, 'unused');
     assert.equal(byId.get('.|dynatrace_alerting.a')?.diagnostics?.[0]?.kind, 'brokenRef');
+
+    const planJson = JSON.stringify({
+      resource_changes: [
+        {
+          address: 'dynatrace_alerting.a["one"]',
+          module_address: '',
+          mode: 'managed',
+          type: 'dynatrace_alerting',
+          name: 'a',
+          change: { actions: ['update'], before: { name: 'a' }, after: { name: 'b' } },
+        },
+        {
+          address: 'dynatrace_alerting.a["two"]',
+          module_address: '',
+          mode: 'managed',
+          type: 'dynatrace_alerting',
+          name: 'a',
+          change: { actions: ['delete', 'create'], before: { name: 'a' }, after: { name: 'b' } },
+        },
+      ],
+    });
+    const planned = applyPlanOverlay(g, planJson, 'tfplan.json');
+    const pById = new Map(planned.nodes.map((n) => [n.id, n]));
+    assert.equal(pById.get('.|dynatrace_alerting.a')?.plan?.action, 'replace');
+    assert.equal(pById.get('.|dynatrace_alerting.a')?.plan?.instances, 2);
   });
 
   console.log(`\n${passed} tests passed`);

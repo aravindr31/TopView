@@ -23,8 +23,10 @@ export function filterGraph(
   onlyIssues = false,
 ): Visible {
   let nodes = g.nodes.filter((n) => dir === '*' || n.dir === dir);
-  if (onlyChanged && g.compare) {
-    nodes = nodes.filter((n) => n.diff && n.diff.status !== 'unchanged');
+  if (onlyChanged && (g.compare || g.plan)) {
+    nodes = nodes.filter(
+      (n) => (g.compare && n.diff && n.diff.status !== 'unchanged') || (g.plan && n.plan && n.plan.action !== 'no-op'),
+    );
   }
   if (onlyIssues) {
     nodes = nodes.filter((n) => !!n.diagnostics?.length);

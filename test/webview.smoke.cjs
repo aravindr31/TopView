@@ -85,6 +85,29 @@ const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process
   if (!doc.querySelector('.tf-node.diff-impacted')) fail('impacted nodes did not render in compare mode');
   console.log('  ✓ branch compare bar and impact filtering work without crashing');
 
+  const { applyPlanOverlay } = require('../src/graph/plan.ts');
+  const planGraph = applyPlanOverlay(
+    loadFixtureGraph(),
+    JSON.stringify({
+      resource_changes: [
+        {
+          address: 'dynatrace_alerting.payments',
+          module_address: '',
+          mode: 'managed',
+          type: 'dynatrace_alerting',
+          name: 'payments',
+          change: { actions: ['update'], before: { name: 'old' }, after: { name: 'new' } },
+        },
+      ],
+    }),
+    'tfplan.json',
+  );
+  w.dispatchEvent(new w.MessageEvent('message', { data: { type: 'graph', graph: planGraph } }));
+  await wait(120);
+  if (!doc.querySelector('.plan-bar')) fail('plan overlay bar did not render');
+  if (!doc.querySelector('.tf-node.plan-update')) fail('plan-update node did not render');
+  console.log('  ✓ plan overlay works without crashing');
+
   if (errors.length) fail('console errors');
   console.log('\nwebview smoke test passed');
   process.exit(0);

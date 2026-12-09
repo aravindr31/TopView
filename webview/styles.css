@@ -56,6 +56,7 @@ button, select, input { font: inherit; color: inherit; }
 .sum-count { font-weight: 600; }
 .sum-pill.added .sum-count { color: #4ec970; }
 .sum-pill.modified .sum-count { color: #e5a13a; }
+.sum-pill.replace .sum-count { color: #e5783a; }
 .sum-pill.removed .sum-count { color: #f16c6c; }
 .sum-pill.impacted .sum-count { color: #4aa8e0; }
 .issues-btn { color: #e5a13a !important; }
@@ -102,21 +103,24 @@ button, select, input { font: inherit; color: inherit; }
   background: var(--accent); color: var(--vscode-editor-background);
 }
 .diff-pill { font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 8px; line-height: 15px; }
-.diff-pill.added { background: #4ec970; color: #0f2416; }
-.diff-pill.modified { background: #e5a13a; color: #261a05; }
-.diff-pill.removed { background: #f16c6c; color: #2a0a0a; }
-.diff-pill.impacted { background: #4aa8e0; color: #081e2c; }
+.diff-pill.added, .plan-pill.create { background: #4ec970; color: #0f2416; }
+.diff-pill.modified, .plan-pill.update { background: #e5a13a; color: #261a05; }
+.plan-pill { font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 8px; line-height: 15px; }
+.plan-pill.replace { background: #e5783a; color: #2a1204; }
+.diff-pill.removed, .plan-pill.delete { background: #f16c6c; color: #2a0a0a; }
+.diff-pill.impacted, .plan-pill.impacted { background: #4aa8e0; color: #081e2c; }
 .diag-pill { font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 8px; line-height: 15px; }
 .diag-pill.warn { background: rgba(229, 161, 58, 0.25); color: #e5a13a; }
 .diag-pill.error { background: rgba(241, 108, 108, 0.25); color: #f16c6c; }
 .diag-list { list-style: none; margin: 0; padding: 0; font-size: 12px; }
 .diag-list li { padding: 4px 6px; margin-bottom: 4px; border-radius: 3px; background: rgba(229, 161, 58, 0.12); border-left: 3px solid #e5a13a; }
 .diag-list li.brokenRef, .diag-list li.cycle { background: rgba(241, 108, 108, 0.12); border-left-color: #f16c6c; }
-.tf-node.diff-added { border-color: #4ec970; box-shadow: 0 0 0 1px rgba(78, 201, 112, 0.35); }
-.tf-node.diff-modified { border-color: #e5a13a; box-shadow: 0 0 0 1px rgba(229, 161, 58, 0.35); }
-.tf-node.diff-removed { border-color: #f16c6c; border-style: dashed; opacity: 0.85; }
-.tf-node.diff-impacted { border-color: #4aa8e0; box-shadow: 0 0 0 1px rgba(74, 168, 224, 0.3); }
-.tf-node.diff-unchanged { opacity: 0.45; }
+.tf-node.diff-added, .tf-node.plan-create { border-color: #4ec970; box-shadow: 0 0 0 1px rgba(78, 201, 112, 0.35); }
+.tf-node.diff-modified, .tf-node.plan-update { border-color: #e5a13a; box-shadow: 0 0 0 1px rgba(229, 161, 58, 0.35); }
+.tf-node.plan-replace { border-color: #e5783a; box-shadow: 0 0 0 1px rgba(229, 120, 58, 0.35); }
+.tf-node.diff-removed, .tf-node.plan-delete { border-color: #f16c6c; border-style: dashed; opacity: 0.85; }
+.tf-node.diff-impacted, .tf-node.plan-impacted { border-color: #4aa8e0; box-shadow: 0 0 0 1px rgba(74, 168, 224, 0.3); }
+.tf-node.diff-unchanged, .tf-node.plan-no-op { opacity: 0.45; }
 .tf-node.related { border-color: var(--accent); opacity: 1; }
 .tf-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
 .tf-node.dim { opacity: 0.16; }

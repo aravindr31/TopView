@@ -47,7 +47,9 @@ export interface NodeDiff {
   fileChanged?: { before: string; after: string };
   multiChanged?: { before?: string; after?: string };
   sourceChanged?: { before?: string; after?: string };
+  /** Direct changed node IDs upstream of this node. */
   impactedBy?: string[];
+  /** Number of downstream nodes affected by this direct change. */
   impactCount?: number;
   baseFile?: string;
   baseLine?: number;
@@ -59,6 +61,21 @@ export interface NodeDiagnostic {
   kind: DiagnosticKind;
   message: string;
   ref?: string;
+}
+
+export type PlanAction = 'create' | 'update' | 'replace' | 'delete' | 'impacted' | 'no-op';
+
+export interface PlanNodeInfo {
+  action: PlanAction;
+  instances: number;
+  attrDiffs?: AttrDiff[];
+  impactedBy?: string[];
+  impactCount?: number;
+}
+
+export interface PlanMeta {
+  fileName: string;
+  counts: Record<PlanAction, number>;
 }
 
 export interface TfvarValue {
@@ -83,6 +100,7 @@ export interface GraphNode {
   bodyHash?: string;
   diff?: NodeDiff;
   diagnostics?: NodeDiagnostic[];
+  plan?: PlanNodeInfo;
 }
 
 /** `from` is the dependency (upstream); `to` is the thing that references it. */
@@ -113,4 +131,5 @@ export interface GraphData {
   compare?: CompareMeta;
   tfvars?: Record<string, TfvarValue[]>;
   diagnosticsSummary?: Record<DiagnosticKind, number>;
+  plan?: PlanMeta;
 }

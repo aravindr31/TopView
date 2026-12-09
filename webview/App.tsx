@@ -13,7 +13,7 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import type { GraphData, GraphNode, NodeDiffStatus } from '../src/graph/types';
+import type { GraphData, GraphNode, NodeDiffStatus, PlanAction } from '../src/graph/types';
 import { NODE_H, NODE_W, filterGraph, layoutGraph, relatedTo } from './graph';
 
 declare function acquireVsCodeApi(): {
@@ -29,7 +29,7 @@ type BranchInfo = { name: string; kind: 'local' | 'remote'; isCurrent: boolean }
 type BranchesInfo = { isRepo: boolean; currentBranch: string | null; branches: BranchInfo[] };
 
 type NodeState = 'normal' | 'selected' | 'related' | 'dim';
-type TfData = { n: GraphNode; color: string; state: NodeState; inCompare: boolean };
+type TfData = { n: GraphNode; color: string; state: NodeState; inCompare: boolean; inPlan: boolean };
 type LabelData = { text: string; color: string };
 type TfFlowNode = Node<TfData, 'tf'>;
 type LabelFlowNode = Node<LabelData, 'label'>;
@@ -38,6 +38,14 @@ const DIFF_LABELS: Record<Exclude<NodeDiffStatus, 'unchanged'>, string> = {
   added: '+ Added',
   modified: '~ Modified',
   removed: '- Removed',
+  impacted: '⚡ Impacted',
+};
+
+const PLAN_LABELS: Record<Exclude<PlanAction, 'no-op'>, string> = {
+  create: '+ Create',
+  update: '~ Update',
+  replace: '↻ Replace',
+  delete: '- Delete',
   impacted: '⚡ Impacted',
 };
 
@@ -56,14 +64,16 @@ function resolveModuleDir(callerDir: string, source?: string): string | null {
 }
 
 function TfNodeView({ data }: NodeProps<TfFlowNode>) {
-  const { n, color, state, inCompare } = data;
+  const { n, color, state, inCompare, inPlan } = data;
   const diffStatus = n.diff?.status;
+  const planAction = n.plan?.action;
   const diffClass = inCompare && diffStatus ? `diff-${diffStatus}` : '';
+  const planClass = !inCompare && inPlan && planAction ? `plan-${planAction}` : '';
   const hasErrorDiag = n.diagnostics?.some((d) => d.kind === 'brokenRef' || d.kind === 'cycle');
   const hasDiag = !!n.diagnostics?.length;
   return (
     <div
-      className={`tf-node ${state} ${diffClass}`.trim()}
+      className={`tf-node ${state} ${diffClass} ${planClass}`.trim()}
       style={{ ['--accent' as string]: color }}
       title={`${n.file}:${n.line}`}
     >
@@ -73,7 +83,10 @@ function TfNodeView({ data }: NodeProps<TfFlowNode>) {
         <div className="tf-label">{n.label}</div>
         <div className="tf-sub">{n.sub}</div>
       </div>
-      {(n.multi || hasDiag || (inCompare && diffStatus && diffStatus !== 'unchanged')) && (
+      {(n.multi ||
+        hasDiag ||
+        (inCompare && diffStatus && diffStatus !== 'unchanged') ||
+        (inPlan && planAction && planAction !== 'no-op')) && (
         <div className="tf-badges">
           {hasDiag && (
             <span
@@ -85,6 +98,12 @@ function TfNodeView({ data }: NodeProps<TfFlowNode>) {
           )}
           {inCompare && diffStatus && diffStatus !== 'unchanged' && (
             <span className={`diff-pill ${diffStatus}`}>{DIFF_LABELS[diffStatus]}</span>
+          )}
+          {!inCompare && inPlan && planAction && planAction !== 'no-op' && (
+            <span className={`plan-pill ${planAction}`}>
+              {PLAN_LABELS[planAction]}
+              {n.plan && n.plan.instances > 1 ? ` ×${n.plan.instances}` : ''}
+            </span>
           )}
           {n.multi && <span className="tf-badge">{n.multi}</span>}
         </div>
@@ -195,6 +214,7 @@ function Shell() {
   }, [graph, dir]);
 
   const inCompare = !!graph?.compare;
+  const inPlan = !!graph?.plan;
   const colors = useMemo(() => new Map((graph?.groups ?? []).map((g) => [g.name, g.color])), [graph]);
   const nodeById = useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
   const visible = useMemo(
@@ -237,7 +257,7 @@ function Shell() {
         id: n.id,
         type: 'tf',
         position: layout.pos.get(n.id) ?? { x: 0, y: 0 },
-        data: { n, color: colors.get(n.group) ?? '#888', state, inCompare },
+        data: { n, color: colors.get(n.group) ?? '#888', state, inCompare, inPlan },
       };
     });
     const labels: LabelFlowNode[] = layout.labels.map((l) => ({
@@ -249,13 +269,16 @@ function Shell() {
       data: { text: `${l.group} (${l.count} not linked)`, color: colors.get(l.group) ?? '#888' },
     }));
     return [...labels, ...tf];
-  }, [visible, layout, related, selected, q, colors, inCompare]);
+  }, [visible, layout, related, selected, q, colors, inCompare, inPlan]);
 
   const flowEdges = useMemo<Edge[]>(() => {
     if (!visible) return [];
     return visible.edges.map((e) => {
       const active = related?.edges.has(e.id) ?? false;
-      const fromChanged = inCompare && (nodeById.get(e.from)?.diff?.status ?? 'unchanged') !== 'unchanged';
+      const fromNode = nodeById.get(e.from);
+      const fromChanged =
+        (inCompare && (fromNode?.diff?.status ?? 'unchanged') !== 'unchanged') ||
+        (inPlan && (fromNode?.plan?.action ?? 'no-op') !== 'no-op');
       let stroke: string | undefined;
       let strokeDasharray: string | undefined = e.kind === 'depends_on' || e.bridged ? '5 4' : undefined;
       let strokeWidth = active ? 2.2 : 1.4;
@@ -270,6 +293,13 @@ function Shell() {
           strokeDasharray = '5 4';
           strokeWidth = active ? 2.6 : 1.8;
         } else if (fromChanged) {
+          stroke = '#4aa8e0';
+          strokeWidth = active ? 2.4 : 1.7;
+        } else if (!related) {
+          opacity = 0.35;
+        }
+      } else if (inPlan) {
+        if (fromChanged) {
           stroke = '#4aa8e0';
           strokeWidth = active ? 2.4 : 1.7;
         } else if (!related) {
@@ -294,7 +324,7 @@ function Shell() {
         },
       };
     });
-  }, [visible, related, inCompare, nodeById]);
+  }, [visible, related, inCompare, inPlan, nodeById]);
 
   const dirNodes = useMemo(() => (graph?.nodes ?? []).filter((n) => dir === '*' || n.dir === dir), [graph, dir]);
   const selectedNode = useMemo(() => graph?.nodes.find((n) => n.id === selected) ?? null, [graph, selected]);
@@ -312,7 +342,7 @@ function Shell() {
     if (compareOpen) {
       setCompareOpen(false);
       setCompareError(null);
-      setOnlyChanged(false);
+      if (!inPlan) setOnlyChanged(false);
       if (graph?.compare) vscode.postMessage({ type: 'exitCompare' });
     } else {
       setCompareOpen(true);
@@ -341,6 +371,10 @@ function Shell() {
 
   const counts = graph.compare?.counts;
   const affectedCount = counts ? counts.added + counts.modified + counts.removed + counts.impacted : 0;
+  const planCounts = graph.plan?.counts;
+  const planAffectedCount = planCounts
+    ? planCounts.create + planCounts.update + planCounts.replace + planCounts.delete + planCounts.impacted
+    : 0;
   const selectedModDir =
     selectedNode?.kind === 'module' ? resolveModuleDir(selectedNode.dir, selectedNode.source) : null;
   const diagSummary = graph.diagnosticsSummary;
@@ -373,6 +407,13 @@ function Shell() {
           onClick={toggleCompareBar}
         >
           {inCompare ? 'Exit compare' : 'Compare branches'}
+        </button>
+        <button
+          className={inPlan ? 'active' : ''}
+          onClick={() => vscode.postMessage({ type: inPlan ? 'clearPlan' : 'loadPlan' })}
+          title="Load output from terraform show -json tfplan"
+        >
+          {inPlan ? 'Clear plan' : 'Load plan'}
         </button>
         {totalIssues > 0 && (
           <button
@@ -486,6 +527,40 @@ function Shell() {
         </section>
       )}
 
+      {inPlan && planCounts && (
+        <section className="compare-bar plan-bar" aria-label="Terraform plan overlay">
+          <span className="compare-note">
+            Plan: <strong>{graph.plan!.fileName}</strong>
+          </span>
+          {!inCompare && (
+            <button
+              className={`filter-diff-btn ${onlyChanged ? 'active' : ''}`}
+              aria-pressed={onlyChanged}
+              onClick={() => setOnlyChanged((v) => !v)}
+            >
+              {onlyChanged ? 'Showing planned & impact' : `Planned & impact only (${planAffectedCount})`}
+            </button>
+          )}
+          <div className="diff-summary">
+            <span className="sum-pill added">
+              <span className="sum-count">+{planCounts.create}</span> create
+            </span>
+            <span className="sum-pill modified">
+              <span className="sum-count">~{planCounts.update}</span> update
+            </span>
+            <span className="sum-pill replace">
+              <span className="sum-count">↻{planCounts.replace}</span> replace
+            </span>
+            <span className="sum-pill removed">
+              <span className="sum-count">-{planCounts.delete}</span> delete
+            </span>
+            <span className="sum-pill impacted">
+              <span className="sum-count">*{planCounts.impacted}</span> impacted
+            </span>
+          </div>
+        </section>
+      )}
+
       <nav className="chips" aria-label="Groups">
         {graph.groups.map((g) => {
           const groupNodes = dirNodes.filter((n) => n.group === g.name);
@@ -574,6 +649,19 @@ function Shell() {
                 </span>
                 {selectedNode.diff.impactCount ? (
                   <span className="meta">Impacts {selectedNode.diff.impactCount} downstream</span>
+                ) : null}
+              </div>
+            )}
+            {selectedNode.plan && selectedNode.plan.action !== 'no-op' && (
+              <div className="details-diff-head">
+                <span className={`plan-pill ${selectedNode.plan.action}`}>
+                  {PLAN_LABELS[selectedNode.plan.action]}
+                </span>
+                {selectedNode.plan.instances > 1 && (
+                  <span className="meta">{selectedNode.plan.instances} instances</span>
+                )}
+                {selectedNode.plan.impactCount ? (
+                  <span className="meta">Impacts {selectedNode.plan.impactCount} downstream</span>
                 ) : null}
               </div>
             )}
@@ -681,11 +769,32 @@ function Shell() {
               </div>
             )}
 
-            {selectedNode.diff?.impactedBy?.length ? (
+            {selectedNode.plan?.attrDiffs?.length ? (
+              <div className="diff-section">
+                <h3>Planned attribute changes</h3>
+                <ul className="attr-diffs">
+                  {selectedNode.plan.attrDiffs.map((d) => (
+                    <li key={d.key} className={d.kind}>
+                      <code>{d.key}</code>
+                      {d.kind === 'added' && <span className="diff-val"> = {d.after}</span>}
+                      {d.kind === 'removed' && <span className="diff-val"> (was {d.before})</span>}
+                      {d.kind === 'changed' && (
+                        <div className="diff-before-after">
+                          <div className="before">- {d.before}</div>
+                          <div className="after">+ {d.after}</div>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {(selectedNode.diff?.impactedBy?.length || selectedNode.plan?.impactedBy?.length) ? (
               <div className="diff-section">
                 <h3>Impacted by</h3>
                 <ul className="links">
-                  {selectedNode.diff.impactedBy
+                  {[...new Set([...(selectedNode.diff?.impactedBy ?? []), ...(selectedNode.plan?.impactedBy ?? [])])]
                     .map((id) => nodeById.get(id))
                     .filter((n): n is GraphNode => !!n)
                     .map((n) => (
@@ -695,6 +804,7 @@ function Shell() {
                           <span className="meta">
                             {n.sub}
                             {n.diff && n.diff.status !== 'unchanged' ? ` · ${n.diff.status}` : ''}
+                            {!inCompare && n.plan && n.plan.action !== 'no-op' ? ` · ${n.plan.action}` : ''}
                           </span>
                         </button>
                       </li>

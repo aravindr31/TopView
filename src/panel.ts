@@ -11,6 +11,7 @@ import {
 } from './git/repo';
 import { buildGraph } from './graph/build';
 import { diffGraphs } from './graph/diff';
+import { applyPlanOverlay } from './graph/plan';
 import type { GraphData, TfBlock, TfvarValue } from './graph/types';
 import { parseTerraformFile } from './parser/hcl';
 import { parseTfvars } from './parser/tfvars';
@@ -22,7 +23,9 @@ type FromWebview =
   | { type: 'listBranches' }
   | { type: 'compare'; baseRef: string; targetRef: string }
   | { type: 'exitCompare' }
-  | { type: 'diffFile'; baseFile?: string; targetFile: string; line: number; baseRef: string; targetRef: string };
+  | { type: 'diffFile'; baseFile?: string; targetFile: string; line: number; baseRef: string; targetRef: string }
+  | { type: 'loadPlan' }
+  | { type: 'clearPlan' };
 
 function buildGraphFromEntries(entries: { rel: string; content: string }[]): GraphData {
   const blocks: TfBlock[] = [];
@@ -60,6 +63,7 @@ export class TeraviewPanel {
   private readonly files = new Map<string, vscode.Uri>();
   private repo: GitRepoInfo | null = null;
   private compareRefs: { baseRef: string; targetRef: string } | null = null;
+  private planOverlay: { fileName: string; rawJson: string } | null = null;
   private refreshTimer: NodeJS.Timeout | undefined;
   private cursorTimer: NodeJS.Timeout | undefined;
 
@@ -199,6 +203,7 @@ export class TeraviewPanel {
     const workingGraph = await this.readWorkingGraph();
     await this.sendBranches();
 
+    let nextGraph = workingGraph;
     if (this.compareRefs && this.repo) {
       try {
         const { baseRef, targetRef } = this.compareRefs;
@@ -206,9 +211,7 @@ export class TeraviewPanel {
           this.buildGraphForRef(baseRef, workingGraph),
           this.buildGraphForRef(targetRef, workingGraph),
         ]);
-        this.graph = diffGraphs(baseGraph, targetGraph, baseRef, targetRef);
-        void this.panel.webview.postMessage({ type: 'graph', graph: this.graph });
-        return;
+        nextGraph = diffGraphs(baseGraph, targetGraph, baseRef, targetRef);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         void this.panel.webview.postMessage({ type: 'compareError', message });
@@ -216,7 +219,17 @@ export class TeraviewPanel {
       }
     }
 
-    this.graph = workingGraph;
+    if (this.planOverlay) {
+      try {
+        nextGraph = applyPlanOverlay(nextGraph, this.planOverlay.rawJson, this.planOverlay.fileName);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        void vscode.window.showErrorMessage(`Teraview plan overlay error: ${message}`);
+        this.planOverlay = null;
+      }
+    }
+
+    this.graph = nextGraph;
     void this.panel.webview.postMessage({ type: 'graph', graph: this.graph });
   }
 
@@ -261,6 +274,30 @@ export class TeraviewPanel {
         break;
       case 'exitCompare':
         this.compareRefs = null;
+        await this.refresh();
+        break;
+      case 'loadPlan': {
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          filters: { 'Terraform Plan JSON': ['json'] },
+          openLabel: 'Load Plan JSON',
+        });
+        if (!picked?.length) return;
+        const uri = picked[0];
+        try {
+          const rawJson = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+          const fileName = path.basename(uri.fsPath);
+          if (this.graph) applyPlanOverlay(this.graph, rawJson, fileName);
+          this.planOverlay = { fileName, rawJson };
+          await this.refresh();
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          void vscode.window.showErrorMessage(message);
+        }
+        break;
+      }
+      case 'clearPlan':
+        this.planOverlay = null;
         await this.refresh();
         break;
       case 'reveal': {

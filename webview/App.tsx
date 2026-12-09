@@ -13,6 +13,7 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
+import { toMermaid, toPrImpactMarkdown, toSvg } from '../src/graph/export';
 import type { GraphData, GraphNode, NodeDiffStatus, PlanAction } from '../src/graph/types';
 import { NODE_H, NODE_W, filterGraph, layoutGraph, relatedTo } from './graph';
 
@@ -38,7 +39,7 @@ const DIFF_LABELS: Record<Exclude<NodeDiffStatus, 'unchanged'>, string> = {
   added: '+ Added',
   modified: '~ Modified',
   removed: '- Removed',
-  impacted: '⚡ Impacted',
+  impacted: '* Impacted',
 };
 
 const PLAN_LABELS: Record<Exclude<PlanAction, 'no-op'>, string> = {
@@ -46,7 +47,7 @@ const PLAN_LABELS: Record<Exclude<PlanAction, 'no-op'>, string> = {
   update: '~ Update',
   replace: '↻ Replace',
   delete: '- Delete',
-  impacted: '⚡ Impacted',
+  impacted: '* Impacted',
 };
 
 const refLabel = (ref: string) => (ref === WORKING_TREE_REF ? 'Working Tree' : ref);
@@ -71,6 +72,7 @@ function TfNodeView({ data }: NodeProps<TfFlowNode>) {
   const planClass = !inCompare && inPlan && planAction ? `plan-${planAction}` : '';
   const hasErrorDiag = n.diagnostics?.some((d) => d.kind === 'brokenRef' || d.kind === 'cycle');
   const hasDiag = !!n.diagnostics?.length;
+
   return (
     <div
       className={`tf-node ${state} ${diffClass} ${planClass}`.trim()}
@@ -170,6 +172,7 @@ function Shell() {
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
@@ -206,6 +209,8 @@ function Shell() {
     return () => window.removeEventListener('message', onMessage);
   }, []);
 
+  // Braces matter: the real setState() returns the state object, and React would treat a returned
+  // value as a cleanup function and throw when the deps change.
   useEffect(() => {
     vscode.setState({ hidden, dir });
   }, [hidden, dir]);
@@ -230,6 +235,7 @@ function Shell() {
     [visible, selected],
   );
 
+  // Fit the view when the *shape* of the graph changes, not on every re-parse.
   const lastKey = useRef('');
   useEffect(() => {
     if (!layout || layout.key === lastKey.current) return;
@@ -375,10 +381,10 @@ function Shell() {
   const planAffectedCount = planCounts
     ? planCounts.create + planCounts.update + planCounts.replace + planCounts.delete + planCounts.impacted
     : 0;
-  const selectedModDir =
-    selectedNode?.kind === 'module' ? resolveModuleDir(selectedNode.dir, selectedNode.source) : null;
   const diagSummary = graph.diagnosticsSummary;
   const totalIssues = diagSummary ? diagSummary.brokenRef + diagSummary.cycle + diagSummary.unused : 0;
+  const selectedModDir =
+    selectedNode?.kind === 'module' ? resolveModuleDir(selectedNode.dir, selectedNode.source) : null;
   const selectedTfvars = selectedNode ? graph.tfvars?.[selectedNode.id] : undefined;
 
   return (
@@ -425,6 +431,63 @@ function Shell() {
             ⚠ {totalIssues} issue{totalIssues === 1 ? '' : 's'}
           </button>
         )}
+        <div className="export-wrap">
+          <button
+            className="export-btn"
+            aria-expanded={exportOpen}
+            onClick={() => setExportOpen((v) => !v)}
+          >
+            Export ▾
+          </button>
+          {exportOpen && (
+            <div className="export-menu" role="menu">
+              {(inCompare || inPlan) && (
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setExportOpen(false);
+                    vscode.postMessage({
+                      type: 'copyText',
+                      text: toPrImpactMarkdown(graph),
+                      notice: 'PR impact summary copied to clipboard.',
+                    });
+                  }}
+                >
+                  Copy PR impact summary
+                </button>
+              )}
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setExportOpen(false);
+                  if (!visible) return;
+                  vscode.postMessage({
+                    type: 'copyText',
+                    text: toMermaid(visible.nodes, visible.edges),
+                    notice: 'Mermaid diagram copied to clipboard.',
+                  });
+                }}
+              >
+                Copy Mermaid diagram
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setExportOpen(false);
+                  if (!visible || !layout) return;
+                  vscode.postMessage({
+                    type: 'saveFile',
+                    content: toSvg(visible, layout, colors, inCompare, inPlan),
+                    defaultName: 'teraview-graph.svg',
+                    filters: { 'SVG Image': ['svg'] },
+                  });
+                }}
+              >
+                Save SVG…
+              </button>
+            </div>
+          )}
+        </div>
         <span className="count">
           {visible?.nodes.length ?? 0} shown, {visible?.edges.length ?? 0} links
         </span>
@@ -601,7 +664,9 @@ function Shell() {
           <div className="empty">
             {onlyIssues
               ? 'No unused blocks, broken references, or dependency cycles in this view.'
-              : `No changes or downstream impact found between ${refLabel(graph.compare!.baseRef)} and ${refLabel(graph.compare!.targetRef)}.`}
+              : graph.compare
+                ? `No changes or downstream impact found between ${refLabel(graph.compare.baseRef)} and ${refLabel(graph.compare.targetRef)}.`
+                : 'No planned changes or downstream impact in this view.'}
           </div>
         ) : (
           <ReactFlow
@@ -629,7 +694,10 @@ function Shell() {
                 vscode.postMessage({ type: 'reveal', file: g.file, line: g.line });
               }
             }}
-            onPaneClick={() => setSelected(null)}
+            onPaneClick={() => {
+              setSelected(null);
+              setExportOpen(false);
+            }}
           >
             <Background gap={24} />
             <Controls showInteractive={false} />
@@ -763,7 +831,7 @@ function Shell() {
                     </li>
                   ))}
                   {selectedNode.diff.nestedChanged && (
-                    <li className="changed">Nested block configuration changed</li>
+                    <li className="changed">Nested block structure changed</li>
                   )}
                 </ul>
               </div>
@@ -825,6 +893,7 @@ function Shell() {
                 </div>
               ))}
             </dl>
+
             {selectedNode.nestedAttrs && Object.keys(selectedNode.nestedAttrs).length > 0 && (
               <>
                 <h3>Nested attributes</h3>
@@ -877,6 +946,7 @@ function Links(props: {
   );
 }
 
+/** Shows the error instead of a blank panel, and lets the person recover without reloading. */
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error) {

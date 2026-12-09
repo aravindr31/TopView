@@ -25,7 +25,9 @@ type FromWebview =
   | { type: 'exitCompare' }
   | { type: 'diffFile'; baseFile?: string; targetFile: string; line: number; baseRef: string; targetRef: string }
   | { type: 'loadPlan' }
-  | { type: 'clearPlan' };
+  | { type: 'clearPlan' }
+  | { type: 'copyText'; text: string; notice?: string }
+  | { type: 'saveFile'; content: string; defaultName: string; filters: Record<string, string[]> };
 
 function buildGraphFromEntries(entries: { rel: string; content: string }[]): GraphData {
   const blocks: TfBlock[] = [];
@@ -157,6 +159,7 @@ export class TeraviewPanel {
       if (repo) break;
     }
 
+    // Also probe parent directories of discovered .tf files (for workspaces wrapping nested git repos).
     if (!repo && folders.length > 0 && this.files.size > 0) {
       const wsRoot = folders[0].uri.fsPath;
       const seenDirs = new Set<string>();
@@ -300,6 +303,22 @@ export class TeraviewPanel {
         this.planOverlay = null;
         await this.refresh();
         break;
+      case 'copyText':
+        await vscode.env.clipboard.writeText(m.text);
+        void vscode.window.showInformationMessage(m.notice ?? 'Copied to clipboard.');
+        break;
+      case 'saveFile': {
+        const defaultFolder = vscode.workspace.workspaceFolders?.[0]?.uri;
+        const defaultUri = defaultFolder ? vscode.Uri.joinPath(defaultFolder, m.defaultName) : undefined;
+        const target = await vscode.window.showSaveDialog({
+          defaultUri,
+          filters: m.filters,
+        });
+        if (!target) return;
+        await vscode.workspace.fs.writeFile(target, Buffer.from(m.content, 'utf8'));
+        void vscode.window.showInformationMessage(`Saved ${path.basename(target.fsPath)}`);
+        break;
+      }
       case 'reveal': {
         const pos = new vscode.Position(Math.max(0, m.line - 1), 0);
         const diskUri = this.files.get(m.file);
@@ -331,6 +350,7 @@ export class TeraviewPanel {
     }
   }
 
+  /** Cursor in a .tf file → highlight the block under it in the graph. */
   private onSelection(e: vscode.TextEditorSelectionChangeEvent) {
     const doc = e.textEditor.document;
     if (!this.graph || !doc.fileName.endsWith('.tf')) return;

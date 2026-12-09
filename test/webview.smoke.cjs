@@ -1,3 +1,5 @@
+// Loads the built webview in jsdom with a VS Code API stub that behaves like the real one
+// (setState RETURNS the state) and exercises the controls that previously crashed.
 const { JSDOM, VirtualConsole } = require('jsdom');
 const fs = require('fs');
 const path = require('path');
@@ -20,7 +22,7 @@ let state;
 w.acquireVsCodeApi = () => ({
   postMessage: () => {},
   getState: () => state,
-  setState: (s) => (state = s),
+  setState: (s) => (state = s), // real VS Code returns the state
 });
 w.eval(fs.readFileSync(path.join(__dirname, '..', 'dist', 'webview.js'), 'utf8'));
 
@@ -52,6 +54,7 @@ const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process
   }
   console.log('  ✓ every directory selection works without crashing');
 
+  // Reset directory back to '*' and toggle chips back on before testing compare mode
   const setter = Object.getOwnPropertyDescriptor(w.HTMLSelectElement.prototype, 'value').set;
   setter.call(select, '*');
   select.dispatchEvent(new w.Event('change', { bubbles: true }));
@@ -60,14 +63,14 @@ const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process
   }
   await wait(80);
 
+  // Exercise branch compare mode
   const baseGraph = loadFixtureGraph();
   const targetGraph = loadFixtureGraph();
   const varEnv = targetGraph.nodes.find((n) => n.id === '.|var.environment');
-  if (varEnv) {
-    varEnv.attrs = { ...varEnv.attrs, default: '"staging"' };
-    varEnv.bodyHash = 'changed-hash';
-  }
+  if (varEnv) varEnv.attrs = { ...varEnv.attrs, default: '"staging"' };
+  if (varEnv) varEnv.bodyHash = 'changed-hash';
   const diffGraph = diffGraphs(baseGraph, targetGraph, 'main', 'feature/staging');
+
   w.dispatchEvent(new w.MessageEvent('message', {
     data: {
       type: 'branches',
@@ -83,8 +86,14 @@ const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process
   await wait(150);
   if (!doc.querySelector('.compare-bar')) fail('compare bar did not render');
   if (!doc.querySelector('.tf-node.diff-impacted')) fail('impacted nodes did not render in compare mode');
+
+  const filterBtn = doc.querySelector('.filter-diff-btn');
+  filterBtn.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await wait(80);
+  if (!doc.querySelector('.shell')) fail('UI unmounted after toggling Changes & impact only');
   console.log('  ✓ branch compare bar and impact filtering work without crashing');
 
+  // Exercise plan overlay bar & export menu
   const { applyPlanOverlay } = require('../src/graph/plan.ts');
   const planGraph = applyPlanOverlay(
     loadFixtureGraph(),
@@ -106,7 +115,10 @@ const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process
   await wait(120);
   if (!doc.querySelector('.plan-bar')) fail('plan overlay bar did not render');
   if (!doc.querySelector('.tf-node.plan-update')) fail('plan-update node did not render');
-  console.log('  ✓ plan overlay works without crashing');
+  doc.querySelector('.export-btn').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await wait(50);
+  if (!doc.querySelector('.export-menu')) fail('export menu did not open');
+  console.log('  ✓ plan overlay and export menu work without crashing');
 
   if (errors.length) fail('console errors');
   console.log('\nwebview smoke test passed');

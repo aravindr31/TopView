@@ -140,7 +140,7 @@ async function main() {
   });
 
   await test('git repo discovery, branch listing, and ref reading work for root and subdirectory workspaces', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'teraview-git-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'topview-git-'));
     const git = (args: string[]) =>
       execFileSync('git', args, {
         cwd: tmp,

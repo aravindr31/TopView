@@ -390,7 +390,7 @@ function Shell() {
   return (
     <div className="shell">
       <header className="bar">
-        <strong className="brand">Teraview</strong>
+        <strong className="brand">TopView</strong>
         <select value={dir} onChange={(e) => setDir(e.target.value)} aria-label="Directory">
           <option value="*">All directories</option>
           {graph.dirs.map((d) => (
@@ -478,7 +478,7 @@ function Shell() {
                   vscode.postMessage({
                     type: 'saveFile',
                     content: toSvg(visible, layout, colors, inCompare, inPlan),
-                    defaultName: 'teraview-graph.svg',
+                    defaultName: 'topview-graph.svg',
                     filters: { 'SVG Image': ['svg'] },
                   });
                 }}
@@ -957,7 +957,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
     return (
       <div className="empty">
         <div>
-          <p>Teraview hit an unexpected error.</p>
+          <p>TopView hit an unexpected error.</p>
           <pre className="err">{String(this.state.error.stack ?? this.state.error.message)}</pre>
           <button
             className="primary"

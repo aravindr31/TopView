@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run Teraview (sample repo)",
+      "name": "Run TopView (sample repo)",
       "type": "extensionHost",
       "request": "launch",
       "args": [

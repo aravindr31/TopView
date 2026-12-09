@@ -57,8 +57,8 @@ function buildGraphFromEntries(entries: { rel: string; content: string }[]): Gra
   return buildGraph(blocks, { configRefsByDir, tfvars });
 }
 
-export class TeraviewPanel {
-  static current: TeraviewPanel | undefined;
+export class TopViewPanel {
+  static current: TopViewPanel | undefined;
 
   private readonly disposables: vscode.Disposable[] = [];
   private graph: GraphData | undefined;
@@ -70,13 +70,13 @@ export class TeraviewPanel {
   private cursorTimer: NodeJS.Timeout | undefined;
 
   static createOrShow(extensionUri: vscode.Uri) {
-    if (TeraviewPanel.current) {
-      TeraviewPanel.current.panel.reveal(undefined, true);
+    if (TopViewPanel.current) {
+      TopViewPanel.current.panel.reveal(undefined, true);
       return;
     }
     const panel = vscode.window.createWebviewPanel(
-      'teraview',
-      'Teraview',
+      'topview',
+      'TopView',
       { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
       {
         enableScripts: true,
@@ -84,7 +84,7 @@ export class TeraviewPanel {
         localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'dist')],
       },
     );
-    TeraviewPanel.current = new TeraviewPanel(panel, extensionUri);
+    TopViewPanel.current = new TopViewPanel(panel, extensionUri);
   }
 
   private constructor(
@@ -124,7 +124,7 @@ export class TeraviewPanel {
           entries.push({ rel, content });
           this.files.set(rel, uri);
         } catch (err) {
-          console.warn(`[teraview] could not read ${rel}:`, err);
+          console.warn(`[topview] could not read ${rel}:`, err);
         }
       }),
     );
@@ -192,7 +192,7 @@ export class TeraviewPanel {
         branches,
       });
     } catch (err) {
-      console.warn('[teraview] could not list git branches:', err);
+      console.warn('[topview] could not list git branches:', err);
       void this.panel.webview.postMessage({
         type: 'branches',
         isRepo: true,
@@ -227,7 +227,7 @@ export class TeraviewPanel {
         nextGraph = applyPlanOverlay(nextGraph, this.planOverlay.rawJson, this.planOverlay.fileName);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        void vscode.window.showErrorMessage(`Teraview plan overlay error: ${message}`);
+        void vscode.window.showErrorMessage(`TopView plan overlay error: ${message}`);
         this.planOverlay = null;
       }
     }
@@ -383,7 +383,7 @@ export class TeraviewPanel {
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${style}">
-<title>Teraview</title>
+<title>TopView</title>
 </head>
 <body>
 <div id="root"></div>
@@ -393,7 +393,7 @@ export class TeraviewPanel {
   }
 
   private dispose() {
-    TeraviewPanel.current = undefined;
+    TopViewPanel.current = undefined;
     clearTimeout(this.refreshTimer);
     clearTimeout(this.cursorTimer);
     while (this.disposables.length) this.disposables.pop()?.dispose();

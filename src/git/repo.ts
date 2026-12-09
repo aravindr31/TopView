@@ -119,7 +119,7 @@ export async function discoverGitRepo(probePath: string, wsPath: string = probeP
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!/not a git repository/i.test(msg)) {
-      console.warn('[teraview] git discovery error:', msg);
+      console.warn('[topview] git discovery error:', msg);
     }
     return null;
   }

@@ -1,6 +1,6 @@
 {
-  "name": "teraview",
-  "displayName": "Teraview",
+  "name": "topview",
+  "displayName": "TopView",
   "description": "Visualise a Terraform repo as a dependency graph, with first-class grouping for the Dynatrace provider.",
   "version": "0.0.1",
   "publisher": "local",
@@ -16,19 +16,19 @@
   "contributes": {
     "commands": [
       {
-        "command": "teraview.open",
-        "title": "Teraview: Open Graph",
+        "command": "topview.open",
+        "title": "TopView: Open Graph",
         "icon": "$(type-hierarchy)"
       },
       {
-        "command": "teraview.refresh",
-        "title": "Teraview: Refresh"
+        "command": "topview.refresh",
+        "title": "TopView: Refresh"
       }
     ],
     "menus": {
       "editor/title": [
         {
-          "command": "teraview.open",
+          "command": "topview.open",
           "when": "resourceExtname == .tf",
           "group": "navigation"
         }

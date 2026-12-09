@@ -1,9 +1,9 @@
-# Teraview
+# TopView
 
 Visualise a Terraform repo as a dependency graph inside VS Code, with resources grouped by what they
 do in Dynatrace (alerting, detection, segmentation, visualization, synthetic, cloud).
 
-Open a folder containing `.tf` files and run **Teraview: Open Graph** (or use the graph button in the
+Open a folder containing `.tf` files and run **TopView: Open Graph** (or use the graph button in the
 editor title bar of any `.tf` file). **No state file, plan, or `terraform init` is needed**: the graph is
 built straight from the HCL.
 
@@ -12,9 +12,9 @@ built straight from the HCL.
 ```bash
 npm install
 npm run build
-# then press F5 in VS Code ("Run Teraview (sample repo)") — opens fixtures/sample in a dev host
+# then press F5 in VS Code ("Run TopView (sample repo)") — opens fixtures/sample in a dev host
 npm test          # parser + layout tests
-npm run package   # builds teraview-0.0.1.vsix
+npm run package   # builds topview-0.0.1.vsix
 ```
 
 ## Using the graph

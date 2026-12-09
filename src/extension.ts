@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import { readFileAtRef } from './git/repo';
-import { TeraviewPanel } from './panel';
+import { TopViewPanel } from './panel';
 
-export const GIT_CONTENT_SCHEME = 'teraview-git';
+export const GIT_CONTENT_SCHEME = 'topview-git';
 
 export function activate(ctx: vscode.ExtensionContext) {
   const gitContentProvider: vscode.TextDocumentContentProvider = {
@@ -20,8 +20,8 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   ctx.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(GIT_CONTENT_SCHEME, gitContentProvider),
-    vscode.commands.registerCommand('teraview.open', () => TeraviewPanel.createOrShow(ctx.extensionUri)),
-    vscode.commands.registerCommand('teraview.refresh', () => TeraviewPanel.current?.refresh()),
+    vscode.commands.registerCommand('topview.open', () => TopViewPanel.createOrShow(ctx.extensionUri)),
+    vscode.commands.registerCommand('topview.refresh', () => TopViewPanel.current?.refresh()),
   );
 }
 

@@ -23,7 +23,7 @@ No `terraform init`, remote state, or credentials are required: TopView builds t
 
 ### Install from VSIX
 
-1. Download the `.vsix` package from [GitHub Releases](../../releases) (or build it locally with `npm run package`).
+1. Download the `.vsix` package from [GitHub Releases](https://github.com/aravindr31/TopView/releases) (or build it locally with `npm run package`).
 2. In VS Code, open the Command Palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) and run **Extensions: Install from VSIX...**.
 3. Open a folder containing `.tf` files and run **TopView: Open Graph** (or click the graph icon in the editor title bar of any `.tf` file).
 

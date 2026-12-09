@@ -40,7 +40,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "tsx test/parser.test.ts && tsx test/graph.test.ts && tsx test/diff.test.ts && node test/webview.smoke.cjs",
-    "package": "node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository"
+    "package": "node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "devDependencies": {
     "@dagrejs/dagre": "^1.1.4",

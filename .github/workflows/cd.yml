@@ -3,10 +3,13 @@ name: CD
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'README.md'
-      - 'CHANGELOG.md'
-      - '.github/workflows/**'
+    paths:
+      - 'src/**'
+      - 'webview/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'esbuild.mjs'
+      - '.vscodeignore'
   workflow_dispatch:
 
 concurrency:

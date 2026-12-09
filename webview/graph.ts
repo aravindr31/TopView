@@ -15,8 +15,11 @@ export interface Visible {
 }
 
 /** Apply the directory filter and group visibility; edges through hidden nodes are bridged. */
-export function filterGraph(g: GraphData, hidden: Set<string>, dir: string): Visible {
-  const nodes = g.nodes.filter((n) => dir === '*' || n.dir === dir);
+export function filterGraph(g: GraphData, hidden: Set<string>, dir: string, onlyChanged = false): Visible {
+  let nodes = g.nodes.filter((n) => dir === '*' || n.dir === dir);
+  if (onlyChanged && g.compare) {
+    nodes = nodes.filter((n) => n.diff && n.diff.status !== 'unchanged');
+  }
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const upstream = new Map<string, GraphEdge[]>();
   for (const e of g.edges) {
@@ -43,7 +46,14 @@ export function filterGraph(g: GraphData, hidden: Set<string>, dir: string): Vis
         const id = `${u.id}>${v.id}`;
         const prev = edges.get(id);
         if (!prev || (prev.bridged && !bridged)) {
-          edges.set(id, { id, from: u.id, to: v.id, kind: bridged ? 'ref' : edge.kind, bridged });
+          edges.set(id, {
+            id,
+            from: u.id,
+            to: v.id,
+            kind: bridged ? 'ref' : edge.kind,
+            diffStatus: bridged ? undefined : edge.diffStatus,
+            bridged,
+          });
         }
       }
     }

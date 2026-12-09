@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 require('tsx/cjs/api').register();
 const { loadFixtureGraph } = require('./loadFixture.ts');
+const { diffGraphs } = require('../src/graph/diff.ts');
 
 const errors = [];
 const vc = new VirtualConsole();
@@ -50,6 +51,39 @@ const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process
     if (!doc.querySelector('.shell')) fail(`UI unmounted after selecting directory "${opt.value}"`);
   }
   console.log('  ✓ every directory selection works without crashing');
+
+  const setter = Object.getOwnPropertyDescriptor(w.HTMLSelectElement.prototype, 'value').set;
+  setter.call(select, '*');
+  select.dispatchEvent(new w.Event('change', { bubbles: true }));
+  for (const chip of [...doc.querySelectorAll('.chip.off')]) {
+    chip.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  }
+  await wait(80);
+
+  const baseGraph = loadFixtureGraph();
+  const targetGraph = loadFixtureGraph();
+  const varEnv = targetGraph.nodes.find((n) => n.id === '.|var.environment');
+  if (varEnv) {
+    varEnv.attrs = { ...varEnv.attrs, default: '"staging"' };
+    varEnv.bodyHash = 'changed-hash';
+  }
+  const diffGraph = diffGraphs(baseGraph, targetGraph, 'main', 'feature/staging');
+  w.dispatchEvent(new w.MessageEvent('message', {
+    data: {
+      type: 'branches',
+      isRepo: true,
+      currentBranch: 'feature/staging',
+      branches: [
+        { name: 'main', kind: 'local', isCurrent: false },
+        { name: 'feature/staging', kind: 'local', isCurrent: true },
+      ],
+    },
+  }));
+  w.dispatchEvent(new w.MessageEvent('message', { data: { type: 'graph', graph: diffGraph } }));
+  await wait(150);
+  if (!doc.querySelector('.compare-bar')) fail('compare bar did not render');
+  if (!doc.querySelector('.tf-node.diff-impacted')) fail('impacted nodes did not render in compare mode');
+  console.log('  ✓ branch compare bar and impact filtering work without crashing');
 
   if (errors.length) fail('console errors');
   console.log('\nwebview smoke test passed');

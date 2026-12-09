@@ -1,13 +1,27 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { GIT_CONTENT_SCHEME } from './extension';
+import {
+  WORKING_TREE_REF,
+  discoverGitRepo,
+  listGitRefs,
+  readTfFilesAtRef,
+  setGitBinary,
+  type GitRepoInfo,
+} from './git/repo';
 import { buildGraph } from './graph/build';
+import { diffGraphs } from './graph/diff';
 import type { GraphData, TfBlock } from './graph/types';
 import { parseTerraform } from './parser/hcl';
 
 type FromWebview =
   | { type: 'ready' }
   | { type: 'refresh' }
-  | { type: 'reveal'; file: string; line: number };
+  | { type: 'reveal'; file: string; line: number }
+  | { type: 'listBranches' }
+  | { type: 'compare'; baseRef: string; targetRef: string }
+  | { type: 'exitCompare' }
+  | { type: 'diffFile'; baseFile?: string; targetFile: string; line: number; baseRef: string; targetRef: string };
 
 export class TeraviewPanel {
   static current: TeraviewPanel | undefined;
@@ -15,6 +29,8 @@ export class TeraviewPanel {
   private readonly disposables: vscode.Disposable[] = [];
   private graph: GraphData | undefined;
   private readonly files = new Map<string, vscode.Uri>();
+  private repo: GitRepoInfo | null = null;
+  private compareRefs: { baseRef: string; targetRef: string } | null = null;
   private refreshTimer: NodeJS.Timeout | undefined;
   private cursorTimer: NodeJS.Timeout | undefined;
 
@@ -55,7 +71,7 @@ export class TeraviewPanel {
     );
   }
 
-  async refresh() {
+  private async readWorkingGraph(): Promise<GraphData> {
     const uris = await vscode.workspace.findFiles('**/*.tf', '**/{.terraform,node_modules,.git}/**', 5000);
     const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
     const blocks: TfBlock[] = [];
@@ -74,7 +90,104 @@ export class TeraviewPanel {
       }),
     );
 
-    this.graph = buildGraph(blocks);
+    return buildGraph(blocks);
+  }
+
+  private async buildGraphForRef(ref: string, workingGraph?: GraphData): Promise<GraphData> {
+    if (ref === WORKING_TREE_REF) {
+      const full = workingGraph ?? (await this.readWorkingGraph());
+      if (!this.repo?.wsPrefix) return full;
+      const prefix = `${this.repo.wsPrefix}/`;
+      const nodes = full.nodes.filter((n) => n.file.startsWith(prefix));
+      const ids = new Set(nodes.map((n) => n.id));
+      const edges = full.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+      const dirs = [...new Set(nodes.map((n) => n.dir))].sort();
+      return { ...full, nodes, edges, dirs };
+    }
+    if (!this.repo) {
+      throw new Error('This workspace is not inside a Git repository.');
+    }
+    const tfFiles = await readTfFilesAtRef(this.repo.gitRoot, this.repo.scopePrefix, ref, this.repo.wsPrefix);
+    const blocks: TfBlock[] = [];
+    for (const f of tfFiles) {
+      blocks.push(...parseTerraform(f.content, f.rel, path.posix.dirname(f.rel)));
+    }
+    return buildGraph(blocks);
+  }
+
+  private async sendBranches() {
+    setGitBinary(vscode.workspace.getConfiguration('git').get<string>('path'));
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    let repo: GitRepoInfo | null = null;
+    for (const folder of folders) {
+      repo = await discoverGitRepo(folder.uri.fsPath);
+      if (repo) break;
+    }
+
+    if (!repo && folders.length > 0 && this.files.size > 0) {
+      const wsRoot = folders[0].uri.fsPath;
+      const seenDirs = new Set<string>();
+      for (const uri of this.files.values()) {
+        const dir = path.dirname(uri.fsPath);
+        if (seenDirs.has(dir)) continue;
+        seenDirs.add(dir);
+        repo = await discoverGitRepo(dir, wsRoot);
+        if (repo) break;
+      }
+    }
+    this.repo = repo;
+
+    if (!repo) {
+      void this.panel.webview.postMessage({
+        type: 'branches',
+        isRepo: false,
+        currentBranch: null,
+        branches: [],
+      });
+      return;
+    }
+
+    try {
+      const { currentBranch, branches } = await listGitRefs(repo.gitRoot);
+      void this.panel.webview.postMessage({
+        type: 'branches',
+        isRepo: true,
+        currentBranch,
+        branches,
+      });
+    } catch (err) {
+      console.warn('[teraview] could not list git branches:', err);
+      void this.panel.webview.postMessage({
+        type: 'branches',
+        isRepo: true,
+        currentBranch: null,
+        branches: [],
+      });
+    }
+  }
+
+  async refresh() {
+    const workingGraph = await this.readWorkingGraph();
+    await this.sendBranches();
+
+    if (this.compareRefs && this.repo) {
+      try {
+        const { baseRef, targetRef } = this.compareRefs;
+        const [baseGraph, targetGraph] = await Promise.all([
+          this.buildGraphForRef(baseRef, workingGraph),
+          this.buildGraphForRef(targetRef, workingGraph),
+        ]);
+        this.graph = diffGraphs(baseGraph, targetGraph, baseRef, targetRef);
+        void this.panel.webview.postMessage({ type: 'graph', graph: this.graph });
+        return;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        void this.panel.webview.postMessage({ type: 'compareError', message });
+        this.compareRefs = null;
+      }
+    }
+
+    this.graph = workingGraph;
     void this.panel.webview.postMessage({ type: 'graph', graph: this.graph });
   }
 
@@ -83,17 +196,67 @@ export class TeraviewPanel {
     this.refreshTimer = setTimeout(() => void this.refresh(), 400);
   }
 
-  private onMessage(m: FromWebview) {
+  private makeGitUri(relFile: string, ref: string, empty = false): vscode.Uri {
+    let gitPath = relFile;
+    if (this.repo?.scopePrefix) {
+      gitPath = `${this.repo.scopePrefix}/${relFile}`;
+    } else if (this.repo?.wsPrefix && relFile.startsWith(`${this.repo.wsPrefix}/`)) {
+      gitPath = relFile.slice(this.repo.wsPrefix.length + 1);
+    }
+    return vscode.Uri.from({
+      scheme: GIT_CONTENT_SCHEME,
+      path: `/${gitPath}`,
+      query: JSON.stringify({ root: this.repo?.gitRoot ?? '', ref, empty }),
+    });
+  }
+
+  private resolveCompareUri(relFile: string, ref: string): vscode.Uri {
+    if (ref === WORKING_TREE_REF) {
+      return this.files.get(relFile) ?? this.makeGitUri(relFile, WORKING_TREE_REF, true);
+    }
+    return this.makeGitUri(relFile, ref, false);
+  }
+
+  private async onMessage(m: FromWebview) {
     switch (m.type) {
       case 'ready':
       case 'refresh':
         void this.refresh();
         break;
+      case 'listBranches':
+        void this.sendBranches();
+        break;
+      case 'compare':
+        this.compareRefs = { baseRef: m.baseRef, targetRef: m.targetRef };
+        await this.refresh();
+        break;
+      case 'exitCompare':
+        this.compareRefs = null;
+        await this.refresh();
+        break;
       case 'reveal': {
-        const uri = this.files.get(m.file);
-        if (!uri) return;
         const pos = new vscode.Position(Math.max(0, m.line - 1), 0);
-        void vscode.window.showTextDocument(uri, {
+        const diskUri = this.files.get(m.file);
+        const targetUri =
+          diskUri ??
+          (this.compareRefs && this.repo ? this.makeGitUri(m.file, this.compareRefs.baseRef) : undefined);
+        if (!targetUri) return;
+        void vscode.window.showTextDocument(targetUri, {
+          viewColumn: vscode.ViewColumn.One,
+          selection: new vscode.Range(pos, pos),
+        });
+        break;
+      }
+      case 'diffFile': {
+        if (!this.repo) return;
+        const basePath = m.baseFile ?? m.targetFile;
+        const leftUri = this.resolveCompareUri(basePath, m.baseRef);
+        const rightUri = this.resolveCompareUri(m.targetFile, m.targetRef);
+        const baseLabel = m.baseRef === WORKING_TREE_REF ? 'Working Tree' : m.baseRef;
+        const targetLabel = m.targetRef === WORKING_TREE_REF ? 'Working Tree' : m.targetRef;
+        const pos = new vscode.Position(Math.max(0, m.line - 1), 0);
+        const title = `${path.posix.basename(m.targetFile)} (${baseLabel} ↔ ${targetLabel})`;
+        void vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, {
           viewColumn: vscode.ViewColumn.One,
           selection: new vscode.Range(pos, pos),
         });
@@ -102,7 +265,6 @@ export class TeraviewPanel {
     }
   }
 
-  /** Cursor in a .tf file → highlight the block under it in the graph. */
   private onSelection(e: vscode.TextEditorSelectionChangeEvent) {
     const doc = e.textEditor.document;
     if (!this.graph || !doc.fileName.endsWith('.tf')) return;

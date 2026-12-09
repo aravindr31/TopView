@@ -486,6 +486,7 @@ export function parseTerraformFile(src: string, file: string, dir: string): Pars
           attrs: { [a.key]: clip(a.expr) },
           refs: extractRefs(code),
           dependsOn: [],
+          bodyHash: hashBody(a.expr),
         });
       }
       continue;
@@ -537,6 +538,7 @@ export function parseTerraformFile(src: string, file: string, dir: string): Pars
       dependsOn: dep ? extractRefs(codeOnly(dep.expr)) : [],
       multi: attrs.some((a) => a.key === 'for_each') ? 'for_each' : attrs.some((a) => a.key === 'count') ? 'count' : undefined,
       source: kind === 'module' && sourceAttr ? unquote(sourceAttr.expr) : undefined,
+      bodyHash: hashBody(body),
     });
   }
   return { blocks, configRefs: [...configRefs] };

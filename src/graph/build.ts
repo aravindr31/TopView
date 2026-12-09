@@ -59,6 +59,7 @@ export function buildGraph(input: TfBlock[]): GraphData {
     attrs: b.attrs,
     multi: b.multi,
     source: b.source,
+    bodyHash: b.bodyHash,
   }));
 
   const edges: GraphEdge[] = [];

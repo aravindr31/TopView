@@ -13,7 +13,7 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import type { GraphData, GraphNode } from '../src/graph/types';
+import type { GraphData, GraphNode, NodeDiffStatus } from '../src/graph/types';
 import { NODE_H, NODE_W, filterGraph, layoutGraph, relatedTo } from './graph';
 
 declare function acquireVsCodeApi(): {
@@ -23,23 +23,50 @@ declare function acquireVsCodeApi(): {
 };
 const vscode = acquireVsCodeApi();
 
+const WORKING_TREE_REF = '__WORKING__';
+
+type BranchInfo = { name: string; kind: 'local' | 'remote'; isCurrent: boolean };
+type BranchesInfo = { isRepo: boolean; currentBranch: string | null; branches: BranchInfo[] };
+
 type NodeState = 'normal' | 'selected' | 'related' | 'dim';
-type TfData = { n: GraphNode; color: string; state: NodeState };
+type TfData = { n: GraphNode; color: string; state: NodeState; inCompare: boolean };
 type LabelData = { text: string; color: string };
 type TfFlowNode = Node<TfData, 'tf'>;
 type LabelFlowNode = Node<LabelData, 'label'>;
 
+const DIFF_LABELS: Record<Exclude<NodeDiffStatus, 'unchanged'>, string> = {
+  added: '+ Added',
+  modified: '~ Modified',
+  removed: '- Removed',
+  impacted: '⚡ Impacted',
+};
+
+const refLabel = (ref: string) => (ref === WORKING_TREE_REF ? 'Working Tree' : ref);
+
 function TfNodeView({ data }: NodeProps<TfFlowNode>) {
-  const { n, color, state } = data;
+  const { n, color, state, inCompare } = data;
+  const diffStatus = n.diff?.status;
+  const diffClass = inCompare && diffStatus ? `diff-${diffStatus}` : '';
   return (
-    <div className={`tf-node ${state}`} style={{ ['--accent' as string]: color }} title={`${n.file}:${n.line}`}>
+    <div
+      className={`tf-node ${state} ${diffClass}`.trim()}
+      style={{ ['--accent' as string]: color }}
+      title={`${n.file}:${n.line}`}
+    >
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <div className="tf-accent" />
       <div className="tf-body">
         <div className="tf-label">{n.label}</div>
         <div className="tf-sub">{n.sub}</div>
       </div>
-      {n.multi && <span className="tf-badge">{n.multi}</span>}
+      {(n.multi || (inCompare && diffStatus && diffStatus !== 'unchanged')) && (
+        <div className="tf-badges">
+          {inCompare && diffStatus && diffStatus !== 'unchanged' && (
+            <span className={`diff-pill ${diffStatus}`}>{DIFF_LABELS[diffStatus]}</span>
+          )}
+          {n.multi && <span className="tf-badge">{n.multi}</span>}
+        </div>
+      )}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
   );
@@ -74,6 +101,14 @@ const matches = (n: GraphNode, q: string) =>
   n.sub.toLowerCase().includes(q) ||
   Object.values(n.attrs).some((v) => v.toLowerCase().includes(q));
 
+function pickDefaultBase(info: BranchesInfo): string {
+  const preferred = ['main', 'master', 'develop'];
+  for (const p of preferred) {
+    if (info.branches.some((b) => b.name === p)) return p;
+  }
+  return info.currentBranch ?? info.branches[0]?.name ?? '';
+}
+
 function Shell() {
   const rf = useReactFlow();
   const colorMode = useColorMode();
@@ -86,13 +121,41 @@ function Shell() {
   const [selected, setSelected] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
 
+  const [branchesInfo, setBranchesInfo] = useState<BranchesInfo | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [baseRef, setBaseRef] = useState('');
+  const [targetRef, setTargetRef] = useState(WORKING_TREE_REF);
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const m = ev.data;
-      if (m?.type === 'graph') setGraph(m.graph as GraphData);
-      else if (m?.type === 'highlight') {
+      if (m?.type === 'graph') {
+        setGraph(m.graph as GraphData);
+        setCompareError(null);
+      } else if (m?.type === 'highlight') {
         setSelected(m.id);
         setFocusId(m.id);
+      } else if (m?.type === 'branches') {
+        const info: BranchesInfo = {
+          isRepo: !!m.isRepo,
+          currentBranch: m.currentBranch ?? null,
+          branches: Array.isArray(m.branches) ? m.branches : [],
+        };
+        setBranchesInfo(info);
+        if (info.isRepo && info.branches.length) {
+          setBaseRef((prev) =>
+            prev && info.branches.some((b) => b.name === prev) ? prev : pickDefaultBase(info),
+          );
+          setTargetRef((prev) =>
+            prev === WORKING_TREE_REF || (prev && info.branches.some((b) => b.name === prev))
+              ? prev
+              : WORKING_TREE_REF,
+          );
+        }
+      } else if (m?.type === 'compareError') {
+        setCompareError(String(m.message ?? 'Could not compare branches'));
       }
     };
     window.addEventListener('message', onMessage);
@@ -107,8 +170,13 @@ function Shell() {
     if (graph && dir !== '*' && !graph.dirs.includes(dir)) setDir('*');
   }, [graph, dir]);
 
+  const inCompare = !!graph?.compare;
   const colors = useMemo(() => new Map((graph?.groups ?? []).map((g) => [g.name, g.color])), [graph]);
-  const visible = useMemo(() => (graph ? filterGraph(graph, new Set(hidden), dir) : null), [graph, hidden, dir]);
+  const nodeById = useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
+  const visible = useMemo(
+    () => (graph ? filterGraph(graph, new Set(hidden), dir, onlyChanged) : null),
+    [graph, hidden, dir, onlyChanged],
+  );
   const layout = useMemo(
     () => (visible && graph ? layoutGraph(visible, graph.groups.map((g) => g.name)) : null),
     [visible, graph],
@@ -145,7 +213,7 @@ function Shell() {
         id: n.id,
         type: 'tf',
         position: layout.pos.get(n.id) ?? { x: 0, y: 0 },
-        data: { n, color: colors.get(n.group) ?? '#888', state },
+        data: { n, color: colors.get(n.group) ?? '#888', state, inCompare },
       };
     });
     const labels: LabelFlowNode[] = layout.labels.map((l) => ({
@@ -157,27 +225,50 @@ function Shell() {
       data: { text: `${l.group} (${l.count} not linked)`, color: colors.get(l.group) ?? '#888' },
     }));
     return [...labels, ...tf];
-  }, [visible, layout, related, selected, q, colors]);
+  }, [visible, layout, related, selected, q, colors, inCompare]);
 
   const flowEdges = useMemo<Edge[]>(() => {
     if (!visible) return [];
     return visible.edges.map((e) => {
       const active = related?.edges.has(e.id) ?? false;
+      const fromChanged = inCompare && (nodeById.get(e.from)?.diff?.status ?? 'unchanged') !== 'unchanged';
+      let stroke: string | undefined;
+      let strokeDasharray: string | undefined = e.kind === 'depends_on' || e.bridged ? '5 4' : undefined;
+      let strokeWidth = active ? 2.2 : 1.4;
+      let opacity = related && !active ? 0.12 : 1;
+
+      if (inCompare) {
+        if (e.diffStatus === 'added') {
+          stroke = '#4ec970';
+          strokeWidth = active ? 2.6 : 1.9;
+        } else if (e.diffStatus === 'removed') {
+          stroke = '#f16c6c';
+          strokeDasharray = '5 4';
+          strokeWidth = active ? 2.6 : 1.8;
+        } else if (fromChanged) {
+          stroke = '#4aa8e0';
+          strokeWidth = active ? 2.4 : 1.7;
+        } else if (!related) {
+          opacity = 0.35;
+        }
+      }
+      if (active) stroke = 'var(--vscode-focusBorder, #4aa8e0)';
+
       return {
         id: e.id,
         source: e.from,
         target: e.to,
         type: 'smoothstep',
-        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
         style: {
-          strokeDasharray: e.kind === 'depends_on' || e.bridged ? '5 4' : undefined,
-          strokeWidth: active ? 2.2 : 1.4,
-          opacity: related && !active ? 0.12 : 1,
-          stroke: active ? 'var(--vscode-focusBorder, #4aa8e0)' : undefined,
+          strokeDasharray,
+          strokeWidth,
+          opacity,
+          stroke,
         },
       };
     });
-  }, [visible, related]);
+  }, [visible, related, inCompare, nodeById]);
 
   const dirNodes = useMemo(() => (graph?.nodes ?? []).filter((n) => dir === '*' || n.dir === dir), [graph, dir]);
   const selectedNode = useMemo(() => graph?.nodes.find((n) => n.id === selected) ?? null, [graph, selected]);
@@ -185,7 +276,40 @@ function Shell() {
   const toggleGroup = (name: string) =>
     setHidden((h) => (h.includes(name) ? h.filter((x) => x !== name) : [...h, name]));
 
+  const runCompare = (nextBase: string, nextTarget: string) => {
+    if (!nextBase || !nextTarget) return;
+    setCompareError(null);
+    vscode.postMessage({ type: 'compare', baseRef: nextBase, targetRef: nextTarget });
+  };
+
+  const toggleCompareBar = () => {
+    if (compareOpen) {
+      setCompareOpen(false);
+      setCompareError(null);
+      setOnlyChanged(false);
+      if (graph?.compare) vscode.postMessage({ type: 'exitCompare' });
+    } else {
+      setCompareOpen(true);
+      vscode.postMessage({ type: 'listBranches' });
+      if (branchesInfo?.isRepo && baseRef && targetRef) {
+        runCompare(baseRef, targetRef);
+      }
+    }
+  };
+
+  const pickNode = (id: string) => {
+    const target = nodeById.get(id);
+    if (target && hidden.includes(target.group)) {
+      setHidden((h) => h.filter((x) => x !== target.group));
+    }
+    setSelected(id);
+    setFocusId(id);
+  };
+
   if (!graph) return <div className="empty">Reading Terraform files…</div>;
+
+  const counts = graph.compare?.counts;
+  const affectedCount = counts ? counts.added + counts.modified + counts.removed + counts.impacted : 0;
 
   return (
     <div className="shell">
@@ -207,16 +331,126 @@ function Shell() {
           aria-label="Filter"
         />
         <button onClick={() => vscode.postMessage({ type: 'refresh' })}>Refresh</button>
+        <button
+          className={`compare-toggle ${compareOpen || inCompare ? 'active' : ''}`}
+          aria-pressed={compareOpen || inCompare}
+          onClick={toggleCompareBar}
+        >
+          {inCompare ? 'Exit compare' : 'Compare branches'}
+        </button>
         <span className="count">
           {visible?.nodes.length ?? 0} shown, {visible?.edges.length ?? 0} links
         </span>
       </header>
 
+      {(compareOpen || inCompare) && (
+        <section className="compare-bar" aria-label="Branch comparison">
+          {!branchesInfo?.isRepo ? (
+            <span className="compare-note">Open a Git repository folder to compare branches.</span>
+          ) : branchesInfo.branches.length === 0 ? (
+            <span className="compare-note">No Git branches found in this repository yet.</span>
+          ) : (
+            <>
+              <label className="compare-field">
+                <span>Base</span>
+                <select
+                  aria-label="Base branch"
+                  value={baseRef}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setBaseRef(next);
+                    runCompare(next, targetRef);
+                  }}
+                >
+                  {branchesInfo.branches.map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name}
+                      {b.isCurrent ? ' (current)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                className="swap-btn"
+                title="Swap base and target"
+                aria-label="Swap base and target"
+                disabled={targetRef === WORKING_TREE_REF}
+                onClick={() => {
+                  if (targetRef === WORKING_TREE_REF) return;
+                  const nextBase = targetRef;
+                  const nextTarget = baseRef;
+                  setBaseRef(nextBase);
+                  setTargetRef(nextTarget);
+                  runCompare(nextBase, nextTarget);
+                }}
+              >
+                ⇄
+              </button>
+
+              <label className="compare-field">
+                <span>Target</span>
+                <select
+                  aria-label="Target branch"
+                  value={targetRef}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setTargetRef(next);
+                    runCompare(baseRef, next);
+                  }}
+                >
+                  <option value={WORKING_TREE_REF}>Working Tree (local files)</option>
+                  {branchesInfo.branches.map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name}
+                      {b.isCurrent ? ' (current)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                className={`filter-diff-btn ${onlyChanged ? 'active' : ''}`}
+                aria-pressed={onlyChanged}
+                onClick={() => setOnlyChanged((v) => !v)}
+              >
+                {onlyChanged ? 'Showing changes & impact' : `Changes & impact only (${affectedCount})`}
+              </button>
+
+              {counts && (
+                <div className="diff-summary" aria-label="Change summary">
+                  <span className="sum-pill added">
+                    <span className="sum-count">+{counts.added}</span> added
+                  </span>
+                  <span className="sum-pill modified">
+                    <span className="sum-count">~{counts.modified}</span> modified
+                  </span>
+                  <span className="sum-pill removed">
+                    <span className="sum-count">-{counts.removed}</span> removed
+                  </span>
+                  <span className="sum-pill impacted">
+                    <span className="sum-count">*{counts.impacted}</span> impacted
+                  </span>
+                </div>
+              )}
+
+              {compareError && <span className="compare-error">{compareError}</span>}
+            </>
+          )}
+        </section>
+      )}
+
       <nav className="chips" aria-label="Groups">
         {graph.groups.map((g) => {
-          const count = dirNodes.filter((n) => n.group === g.name).length;
+          const groupNodes = dirNodes.filter((n) => n.group === g.name);
+          const count = groupNodes.length;
           if (!count) return null;
           const off = hidden.includes(g.name);
+          const directChanges = inCompare
+            ? groupNodes.filter(
+                (n) => n.diff && (n.diff.status === 'added' || n.diff.status === 'modified' || n.diff.status === 'removed'),
+              ).length
+            : 0;
           return (
             <button
               key={g.name}
@@ -227,6 +461,11 @@ function Shell() {
             >
               <span className="dot" />
               {g.name} <span className="chip-count">{count}</span>
+              {directChanges > 0 && (
+                <span className="chip-changed" title={`${directChanges} direct change(s)`}>
+                  {directChanges}Δ
+                </span>
+              )}
             </button>
           );
         })}
@@ -236,6 +475,11 @@ function Shell() {
         {graph.nodes.length === 0 ? (
           <div className="empty">
             No Terraform files found in this workspace. Open a folder that contains .tf files and choose Refresh.
+          </div>
+        ) : visible && visible.nodes.length === 0 && onlyChanged && graph.compare ? (
+          <div className="empty">
+            No changes or downstream impact found between {refLabel(graph.compare.baseRef)} and{' '}
+            {refLabel(graph.compare.targetRef)}.
           </div>
         ) : (
           <ReactFlow
@@ -249,7 +493,19 @@ function Shell() {
             onNodeClick={(_, n) => n.type === 'tf' && setSelected(n.id)}
             onNodeDoubleClick={(_, n) => {
               const g = graph.nodes.find((x) => x.id === n.id);
-              if (g) vscode.postMessage({ type: 'reveal', file: g.file, line: g.line });
+              if (!g) return;
+              if (graph.compare && g.diff && g.diff.status !== 'unchanged' && g.diff.status !== 'impacted') {
+                vscode.postMessage({
+                  type: 'diffFile',
+                  baseFile: g.diff.baseFile,
+                  targetFile: g.file,
+                  line: g.line,
+                  baseRef: graph.compare.baseRef,
+                  targetRef: graph.compare.targetRef,
+                });
+              } else {
+                vscode.postMessage({ type: 'reveal', file: g.file, line: g.line });
+              }
             }}
             onPaneClick={() => setSelected(null)}
           >
@@ -264,17 +520,112 @@ function Shell() {
             <button className="close" onClick={() => setSelected(null)} aria-label="Close details">
               ×
             </button>
+            {selectedNode.diff && selectedNode.diff.status !== 'unchanged' && (
+              <div className="details-diff-head">
+                <span className={`diff-pill ${selectedNode.diff.status}`}>
+                  {DIFF_LABELS[selectedNode.diff.status]}
+                </span>
+                {selectedNode.diff.impactCount ? (
+                  <span className="meta">Impacts {selectedNode.diff.impactCount} downstream</span>
+                ) : null}
+              </div>
+            )}
             <h2>{selectedNode.label}</h2>
             <p className="meta">{selectedNode.sub}</p>
-            <button
-              className="primary"
-              onClick={() => vscode.postMessage({ type: 'reveal', file: selectedNode.file, line: selectedNode.line })}
-            >
-              Open {selectedNode.file.split('/').pop()}:{selectedNode.line}
-            </button>
+            <div className="details-actions">
+              <button
+                className="primary"
+                onClick={() =>
+                  vscode.postMessage({ type: 'reveal', file: selectedNode.file, line: selectedNode.line })
+                }
+              >
+                Open {selectedNode.file.split('/').pop()}:{selectedNode.line}
+              </button>
+              {graph.compare && (
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    vscode.postMessage({
+                      type: 'diffFile',
+                      baseFile: selectedNode.diff?.baseFile,
+                      targetFile: selectedNode.file,
+                      line: selectedNode.line,
+                      baseRef: graph.compare!.baseRef,
+                      targetRef: graph.compare!.targetRef,
+                    })
+                  }
+                >
+                  View file diff
+                </button>
+              )}
+            </div>
 
-            <Links title="Depends on" node={selectedNode} graph={graph} dir="up" onPick={setSelected} />
-            <Links title="Used by" node={selectedNode} graph={graph} dir="down" onPick={setSelected} />
+            {selectedNode.diff?.status === 'modified' && (
+              <div className="diff-section">
+                <h3>Changes</h3>
+                <ul className="attr-diffs">
+                  {selectedNode.diff.fileChanged && (
+                    <li className="changed">
+                      <code>file</code>: {selectedNode.diff.fileChanged.before} →{' '}
+                      {selectedNode.diff.fileChanged.after}
+                    </li>
+                  )}
+                  {selectedNode.diff.multiChanged && (
+                    <li className="changed">
+                      <code>multi</code>: {selectedNode.diff.multiChanged.before ?? 'none'} →{' '}
+                      {selectedNode.diff.multiChanged.after ?? 'none'}
+                    </li>
+                  )}
+                  {selectedNode.diff.sourceChanged && (
+                    <li className="changed">
+                      <code>source</code>: {selectedNode.diff.sourceChanged.before ?? 'none'} →{' '}
+                      {selectedNode.diff.sourceChanged.after ?? 'none'}
+                    </li>
+                  )}
+                  {selectedNode.diff.attrDiffs?.map((d) => (
+                    <li key={d.key} className={d.kind}>
+                      <code>{d.key}</code>
+                      {d.kind === 'added' && <span className="diff-val"> = {d.after}</span>}
+                      {d.kind === 'removed' && <span className="diff-val"> (was {d.before})</span>}
+                      {d.kind === 'changed' && (
+                        <div className="diff-before-after">
+                          <div className="before">- {d.before}</div>
+                          <div className="after">+ {d.after}</div>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                  {selectedNode.diff.nestedChanged && (
+                    <li className="changed">Nested block configuration changed</li>
+                  )}
+                </ul>
+              </div>
+            )}
+
+            {selectedNode.diff?.impactedBy?.length ? (
+              <div className="diff-section">
+                <h3>Impacted by</h3>
+                <ul className="links">
+                  {selectedNode.diff.impactedBy
+                    .map((id) => nodeById.get(id))
+                    .filter((n): n is GraphNode => !!n)
+                    .map((n) => (
+                      <li key={n.id}>
+                        <button onClick={() => pickNode(n.id)}>
+                          {n.label}{' '}
+                          <span className="meta">
+                            {n.sub}
+                            {n.diff && n.diff.status !== 'unchanged' ? ` · ${n.diff.status}` : ''}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            ) : null}
+
+            <Links title="Depends on" node={selectedNode} graph={graph} dir="up" onPick={pickNode} />
+            <Links title="Used by" node={selectedNode} graph={graph} dir="down" onPick={pickNode} />
 
             <h3>Attributes</h3>
             <dl>
@@ -311,7 +662,11 @@ function Links(props: {
         {nodes.map((n) => (
           <li key={n.id}>
             <button onClick={() => props.onPick(n.id)}>
-              {n.label} <span className="meta">{n.sub}</span>
+              {n.label}{' '}
+              <span className="meta">
+                {n.sub}
+                {n.diff && n.diff.status !== 'unchanged' ? ` · ${n.diff.status}` : ''}
+              </span>
             </button>
           </li>
         ))}

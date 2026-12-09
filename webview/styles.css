@@ -25,8 +25,39 @@ button, select, input { font: inherit; color: inherit; }
   background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
   border: 0; border-radius: 3px; padding: 0 10px; height: 24px; cursor: pointer;
 }
-.bar button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.bar button:hover, .compare-bar button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.bar button.active, .compare-bar button.active {
+  background: var(--vscode-button-background); color: var(--vscode-button-foreground);
+}
 .count { margin-left: auto; opacity: 0.65; }
+
+.compare-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 6px 12px;
+  background: var(--vscode-editorWidget-background, rgba(127, 127, 127, 0.08));
+  border-bottom: 1px solid var(--vscode-panel-border, #3c3c3c);
+}
+.compare-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.compare-field > span { opacity: 0.75; }
+.compare-bar select {
+  background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 3px; padding: 3px 6px; height: 24px; box-sizing: border-box; max-width: 220px;
+}
+.compare-bar button {
+  background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
+  border: 0; border-radius: 3px; padding: 0 10px; height: 24px; cursor: pointer;
+}
+.swap-btn { padding: 0 7px !important; }
+.swap-btn:disabled { opacity: 0.4; cursor: default; }
+.compare-note { font-size: 12px; opacity: 0.75; }
+.compare-error { font-size: 12px; color: var(--vscode-errorForeground, #f48771); }
+
+.diff-summary { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; flex-wrap: wrap; }
+.sum-pill { font-size: 12px; font-weight: 500; color: var(--vscode-foreground, #ffffff); }
+.sum-count { font-weight: 600; }
+.sum-pill.added .sum-count { color: #4ec970; }
+.sum-pill.modified .sum-count { color: #e5a13a; }
+.sum-pill.removed .sum-count { color: #f16c6c; }
+.sum-pill.impacted .sum-count { color: #4aa8e0; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--vscode-panel-border, #3c3c3c); }
 .chip {
@@ -37,7 +68,11 @@ button, select, input { font: inherit; color: inherit; }
 .chip.off { border-color: var(--vscode-panel-border, #3c3c3c); opacity: 0.55; }
 .chip.off .dot { background: transparent; border: 1px solid var(--accent); box-sizing: border-box; }
 .chip-count { opacity: 0.6; }
-.chip:focus-visible, .bar button:focus-visible, .links button:focus-visible, .primary:focus-visible {
+.chip-changed {
+  font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 8px;
+  background: rgba(229, 161, 58, 0.22); color: #e5a13a;
+}
+.chip:focus-visible, .bar button:focus-visible, .compare-bar button:focus-visible, .links button:focus-visible, .primary:focus-visible, .secondary:focus-visible {
   outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px;
 }
 
@@ -59,12 +94,23 @@ button, select, input { font: inherit; color: inherit; }
 .tf-body { display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; padding: 0 10px; }
 .tf-label { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tf-sub { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; opacity: 0.65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-badges { position: absolute; top: 3px; right: 5px; display: flex; align-items: center; gap: 4px; }
 .tf-badge {
-  position: absolute; top: 4px; right: 6px; font-size: 10px; padding: 0 5px; border-radius: 8px;
+  font-size: 10px; padding: 0 5px; border-radius: 8px;
   background: var(--accent); color: var(--vscode-editor-background);
 }
-.tf-node.related { border-color: var(--accent); }
-.tf-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.diff-pill { font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 8px; line-height: 15px; }
+.diff-pill.added { background: #4ec970; color: #0f2416; }
+.diff-pill.modified { background: #e5a13a; color: #261a05; }
+.diff-pill.removed { background: #f16c6c; color: #2a0a0a; }
+.diff-pill.impacted { background: #4aa8e0; color: #081e2c; }
+.tf-node.diff-added { border-color: #4ec970; box-shadow: 0 0 0 1px rgba(78, 201, 112, 0.35); }
+.tf-node.diff-modified { border-color: #e5a13a; box-shadow: 0 0 0 1px rgba(229, 161, 58, 0.35); }
+.tf-node.diff-removed { border-color: #f16c6c; border-style: dashed; opacity: 0.85; }
+.tf-node.diff-impacted { border-color: #4aa8e0; box-shadow: 0 0 0 1px rgba(74, 168, 224, 0.3); }
+.tf-node.diff-unchanged { opacity: 0.45; }
+.tf-node.related { border-color: var(--accent); opacity: 1; }
+.tf-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
 .tf-node.dim { opacity: 0.16; }
 .react-flow__handle { opacity: 0; }
 
@@ -87,6 +133,22 @@ button, select, input { font: inherit; color: inherit; }
 .links { list-style: none; margin: 0; padding: 0; }
 .links button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 3px 0; cursor: pointer; color: var(--vscode-textLink-foreground); }
 .links .meta { margin: 0 0 0 6px; color: var(--vscode-foreground); }
+.details-diff-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.details-diff-head .meta { margin: 0; }
+.details-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.secondary {
+  background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
+  border: 0; border-radius: 3px; padding: 4px 10px; cursor: pointer;
+}
+.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.attr-diffs { list-style: none; margin: 0; padding: 0; font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; }
+.attr-diffs li { padding: 4px 6px; margin-bottom: 4px; border-radius: 3px; background: rgba(127, 127, 127, 0.08); word-break: break-word; }
+.attr-diffs li.added { border-left: 3px solid #4ec970; }
+.attr-diffs li.removed { border-left: 3px solid #f16c6c; }
+.attr-diffs li.changed { border-left: 3px solid #e5a13a; }
+.diff-before-after { margin-top: 3px; }
+.diff-before-after .before { color: #f16c6c; }
+.diff-before-after .after { color: #4ec970; }
 dl { margin: 0; }
 dl > div { margin-bottom: 8px; }
 dt { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; opacity: 0.65; }

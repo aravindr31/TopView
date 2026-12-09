@@ -22,6 +22,31 @@ export interface TfBlock {
   multi?: 'for_each' | 'count';
   /** Module `source`, for module blocks. */
   source?: string;
+  /** Content hash of the block body (comments/outer whitespace normalized) for diffing. */
+  bodyHash?: string;
+}
+
+export type NodeDiffStatus = 'added' | 'removed' | 'modified' | 'impacted' | 'unchanged';
+export type EdgeDiffStatus = 'added' | 'removed' | 'unchanged';
+
+export interface AttrDiff {
+  key: string;
+  kind: 'added' | 'removed' | 'changed';
+  before?: string;
+  after?: string;
+}
+
+export interface NodeDiff {
+  status: NodeDiffStatus;
+  attrDiffs?: AttrDiff[];
+  nestedChanged?: boolean;
+  fileChanged?: { before: string; after: string };
+  multiChanged?: { before?: string; after?: string };
+  sourceChanged?: { before?: string; after?: string };
+  impactedBy?: string[];
+  impactCount?: number;
+  baseFile?: string;
+  baseLine?: number;
 }
 
 export interface GraphNode {
@@ -37,6 +62,8 @@ export interface GraphNode {
   attrs: Record<string, string>;
   multi?: 'for_each' | 'count';
   source?: string;
+  bodyHash?: string;
+  diff?: NodeDiff;
 }
 
 /** `from` is the dependency (upstream); `to` is the thing that references it. */
@@ -45,6 +72,7 @@ export interface GraphEdge {
   from: string;
   to: string;
   kind: 'ref' | 'depends_on';
+  diffStatus?: EdgeDiffStatus;
 }
 
 export interface GroupInfo {
@@ -52,9 +80,16 @@ export interface GroupInfo {
   color: string;
 }
 
+export interface CompareMeta {
+  baseRef: string;
+  targetRef: string;
+  counts: Record<NodeDiffStatus, number>;
+}
+
 export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
   groups: GroupInfo[];
   dirs: string[];
+  compare?: CompareMeta;
 }

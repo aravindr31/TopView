@@ -1,0 +1,57 @@
+const { JSDOM, VirtualConsole } = require('jsdom');
+const fs = require('fs');
+const path = require('path');
+require('tsx/cjs/api').register();
+const { loadFixtureGraph } = require('./loadFixture.ts');
+
+const errors = [];
+const vc = new VirtualConsole();
+vc.on('jsdomError', (e) => errors.push(String(e.message || e)));
+vc.on('error', (...a) => errors.push(a.join(' ')));
+
+const dom = new JSDOM('<!DOCTYPE html><body class="vscode-dark"><div id="root"></div></body>', {
+  runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc, url: 'http://localhost/',
+});
+const w = dom.window;
+w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+w.DOMMatrixReadOnly = class { constructor() { this.m22 = 1; } };
+let state;
+w.acquireVsCodeApi = () => ({
+  postMessage: () => {},
+  getState: () => state,
+  setState: (s) => (state = s),
+});
+w.eval(fs.readFileSync(path.join(__dirname, '..', 'dist', 'webview.js'), 'utf8'));
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = () => w.document.querySelectorAll('.tf-node').length;
+const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process.exit(1); };
+
+(async () => {
+  await wait(50);
+  w.dispatchEvent(new w.MessageEvent('message', { data: { type: 'graph', graph: loadFixtureGraph() } }));
+  await wait(300);
+  const doc = w.document;
+  if (!alive()) fail('nothing rendered after graph message');
+
+  for (const chip of [...doc.querySelectorAll('.chip')]) {
+    chip.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+    await wait(80);
+    if (!doc.querySelector('.shell')) fail(`UI unmounted after clicking chip "${chip.textContent.trim()}"`);
+  }
+  console.log('  ✓ every group chip toggles without crashing');
+
+  const select = doc.querySelector('select');
+  for (const opt of [...select.options]) {
+    const setter = Object.getOwnPropertyDescriptor(w.HTMLSelectElement.prototype, 'value').set;
+    setter.call(select, opt.value);
+    select.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await wait(80);
+    if (!doc.querySelector('.shell')) fail(`UI unmounted after selecting directory "${opt.value}"`);
+  }
+  console.log('  ✓ every directory selection works without crashing');
+
+  if (errors.length) fail('console errors');
+  console.log('\nwebview smoke test passed');
+  process.exit(0);
+})();

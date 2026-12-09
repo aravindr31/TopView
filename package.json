@@ -1,0 +1,60 @@
+{
+  "name": "teraview",
+  "displayName": "Teraview",
+  "description": "Visualise a Terraform repo as a dependency graph, with first-class grouping for the Dynatrace provider.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "teraview.open",
+        "title": "Teraview: Open Graph",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "teraview.refresh",
+        "title": "Teraview: Refresh"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "teraview.open",
+          "when": "resourceExtname == .tf",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx test/parser.test.ts && tsx test/graph.test.ts && node test/webview.smoke.cjs",
+    "package": "node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@dagrejs/dagre": "^1.1.4",
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "@xyflow/react": "^12.3.0",
+    "esbuild": "^0.24.0",
+    "jsdom": "^31.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

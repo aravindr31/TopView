@@ -1,0 +1,50 @@
+{
+  "fallbackDynatrace": "Dynatrace (other)",
+  "fallbackOther": "Other providers",
+  "groups": [
+    {
+      "name": "Alerting",
+      "color": "#e5a13a",
+      "match": ["^dynatrace_alerting", "_notification$", "^dynatrace_(problem_|maintenance|alerting_)"]
+    },
+    {
+      "name": "Detection",
+      "color": "#4aa8e0",
+      "match": [
+        "anomal",
+        "metric_events",
+        "^dynatrace_metric_",
+        "^dynatrace_(custom_service|calculated_|log_|openpipeline|davis_|business_events|span_|event_)"
+      ]
+    },
+    {
+      "name": "Segmentation",
+      "color": "#6fbf73",
+      "match": [
+        "^dynatrace_(management_zone|auto_tag|request_|key_requests|service_splitting|ownership|segment)",
+        "_naming"
+      ]
+    },
+    {
+      "name": "Visualization",
+      "color": "#b57edc",
+      "match": ["dashboard", "^dynatrace_slo", "^dynatrace_(document|report|notebook)"]
+    },
+    {
+      "name": "Synthetic",
+      "color": "#e8728a",
+      "match": ["^dynatrace_(http_monitor|browser_monitor|synthetic)"]
+    },
+    {
+      "name": "Cloud & Kubernetes",
+      "color": "#3fc1b0",
+      "match": ["credentials", "kubernetes|k8s", "^dynatrace_(aws|azure|gcp|cloud|vmware|oneagent|activegate|extension)"]
+    },
+    { "name": "Dynatrace (other)", "color": "#8b98a9", "match": [] },
+    { "name": "Other providers", "color": "#6f7681", "match": [] },
+    { "name": "Modules", "color": "#c58f5a", "kinds": ["module"] },
+    { "name": "Data sources", "color": "#5f8fb0", "kinds": ["data"] },
+    { "name": "Outputs", "color": "#d6c25a", "kinds": ["output"] },
+    { "name": "Variables & locals", "color": "#7d8590", "kinds": ["variable", "local"] }
+  ]
+}

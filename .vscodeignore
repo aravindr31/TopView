@@ -1,0 +1,9 @@
+.vscode/**
+src/**
+webview/**
+test/**
+fixtures/**
+node_modules/**
+esbuild.mjs
+tsconfig.json
+**/*.map

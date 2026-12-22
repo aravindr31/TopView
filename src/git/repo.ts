@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const MAX_TF_FILES = 5000;
-const IGNORED_SEGMENT = /(^|\/)(\.terraform|node_modules|\.git)(\/|$)/;
+const IGNORED_SEGMENT = /(^|\/)(\.terraform|\.terragrunt-cache|node_modules|\.git)(\/|$)/;
 
 export const WORKING_TREE_REF = '__WORKING__';
 

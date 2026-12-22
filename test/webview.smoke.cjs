@@ -17,7 +17,7 @@ const dom = new JSDOM('<!DOCTYPE html><body class="vscode-dark"><div id="root"><
 });
 const w = dom.window;
 w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-w.DOMMatrixReadOnly = class { constructor() { this.m22 = 1; } };
+w.DOMMatrixReadOnly = class { constructor() { this.m11 = 1; this.m22 = 1; this.m41 = 0; this.m42 = 0; } };
 let state;
 w.acquireVsCodeApi = () => ({
   postMessage: () => {},
@@ -119,6 +119,35 @@ const fail = (msg) => { console.error('FAIL:', msg, errors.slice(0, 2)); process
   await wait(50);
   if (!doc.querySelector('.export-menu')) fail('export menu did not open');
   console.log('  ✓ plan overlay and export menu work without crashing');
+
+  // Exercise search: works even when a node is selected, matches full address/file/attr keys, shows count & hidden matches
+  w.dispatchEvent(new w.MessageEvent('message', { data: { type: 'graph', graph: loadFixtureGraph() } }));
+  await wait(120);
+  // Pre-select a node via click so search-overrides-selection is tested without jsdom's 0×0 viewport NaN transform in rf.setCenter
+  const firstNode = doc.querySelector('.tf-node');
+  if (firstNode) firstNode.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await wait(50);
+  const searchInput = doc.querySelector('input[type="search"]');
+  const inputSetter = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set;
+  searchInput.focus();
+  inputSetter.call(searchInput, 'dynatrace_alerting.payments');
+  searchInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait(200);
+  const meta = doc.querySelector('.search-meta');
+  if (!meta || !meta.textContent.includes('1/')) fail(`expected search count starting with 1/, got: ${meta?.textContent}`);
+  const firstLabel = doc.querySelector('.search-menu .search-item-label');
+  if (!firstLabel || firstLabel.textContent !== 'payments') fail(`expected exact address match "payments" ranked first, got: ${firstLabel?.textContent}`);
+  if (!doc.querySelector('.search-menu')) fail('search dropdown did not render');
+  // Hidden match check: click "Variables & locals" chip to hide it, then search for var.environment
+  const varsChip = [...doc.querySelectorAll('.chip')].find((c) => c.textContent.includes('Variables & locals'));
+  if (varsChip && !varsChip.classList.contains('off')) varsChip.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await wait(80);
+  inputSetter.call(searchInput, 'var.environment');
+  searchInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait(200);
+  const hiddenSection = doc.querySelector('.search-section')?.textContent;
+  if (!hiddenSection || !hiddenSection.includes('Hidden by group/directory filter')) fail(`expected hidden search section for var.environment, got: ${hiddenSection}`);
+  console.log('  ✓ search matches address, ranks exact match first, overrides selection, and reports hidden matches');
 
   if (errors.length) fail('console errors');
   console.log('\nwebview smoke test passed');

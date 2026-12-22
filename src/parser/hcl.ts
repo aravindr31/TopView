@@ -10,6 +10,12 @@ import type { BlockKind, TfBlock } from '../graph/types';
 const IDENT = /[A-Za-z_][A-Za-z0-9_-]*/y;
 const HEREDOC = /<<-?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\r?\n/y;
 
+function isSpaceAt(src: string, i: number): boolean {
+  const c = src.charCodeAt(i);
+  if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) return true;
+  return c > 127 && /\s/.test(src[i]);
+}
+
 interface Heredoc {
   bodyStart: number;
   bodyEnd: number;
@@ -161,29 +167,41 @@ export function codeOnly(src: string): string {
   };
 
   let p = 0;
+  let runStart = 0;
+  const flushRun = (end: number) => {
+    if (end > runStart) out += src.slice(runStart, end);
+  };
   while (p < src.length) {
     const c = src[p];
     if (c === '"') {
+      flushRun(p);
       const e = skipString(src, p);
       emitTemplate(src.slice(p + 1, Math.max(p + 1, e - 1)), true);
       p = e;
+      runStart = p;
       continue;
     }
     const cm = skipComment(src, p);
     if (cm !== -1) {
+      flushRun(p);
       p = cm;
+      runStart = p;
       continue;
     }
-    const h = heredocAt(src, p);
-    if (h) {
-      emitTemplate(src.slice(h.bodyStart, h.bodyEnd), false);
-      out += '\n';
-      p = h.end;
-      continue;
+    if (c === '<') {
+      const h = heredocAt(src, p);
+      if (h) {
+        flushRun(p);
+        emitTemplate(src.slice(h.bodyStart, h.bodyEnd), false);
+        out += '\n';
+        p = h.end;
+        runStart = p;
+        continue;
+      }
     }
-    out += c;
     p++;
   }
+  flushRun(src.length);
   return out;
 }
 
@@ -224,7 +242,7 @@ export function splitAttributes(body: string): Attr[] {
   const n = body.length;
   let p = 0;
   while (p < n) {
-    if (/\s/.test(body[p])) {
+    if (isSpaceAt(body, p)) {
       p++;
       continue;
     }
@@ -263,7 +281,7 @@ function collectNestedAttrs(body: string, prefix = '', depth = 0, out: Record<st
   let p = 0;
 
   while (p < n) {
-    if (/\s/.test(body[p])) {
+    if (isSpaceAt(body, p)) {
       p++;
       continue;
     }
@@ -353,9 +371,19 @@ function canonicalBody(src: string): string {
   let out = '';
   let space = false;
   let p = 0;
+  let runStart = -1;
+  const flushRun = (end: number) => {
+    if (runStart !== -1 && end > runStart) {
+      if (space && out) out += ' ';
+      space = false;
+      out += src.slice(runStart, end);
+    }
+    runStart = -1;
+  };
   while (p < src.length) {
     const c = src[p];
     if (c === '"') {
+      flushRun(p);
       const e = skipString(src, p);
       if (space && out) out += ' ';
       space = false;
@@ -365,28 +393,32 @@ function canonicalBody(src: string): string {
     }
     const cm = skipComment(src, p);
     if (cm !== -1) {
+      flushRun(p);
       space = true;
       p = cm;
       continue;
     }
-    const h = heredocAt(src, p);
-    if (h) {
-      if (space && out) out += ' ';
-      space = false;
-      out += src.slice(p, h.end);
-      p = h.end;
-      continue;
+    if (c === '<') {
+      const h = heredocAt(src, p);
+      if (h) {
+        flushRun(p);
+        if (space && out) out += ' ';
+        space = false;
+        out += src.slice(p, h.end);
+        p = h.end;
+        continue;
+      }
     }
-    if (/\s/.test(c)) {
+    if (isSpaceAt(src, p)) {
+      flushRun(p);
       space = true;
       p++;
       continue;
     }
-    if (space && out) out += ' ';
-    space = false;
-    out += c;
+    if (runStart === -1) runStart = p;
     p++;
   }
+  flushRun(src.length);
   return out;
 }
 
@@ -419,7 +451,7 @@ export function parseTerraformFile(src: string, file: string, dir: string): Pars
   let p = 0;
 
   while (p < n) {
-    if (/\s/.test(src[p])) {
+    if (isSpaceAt(src, p)) {
       p++;
       continue;
     }

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { GIT_CONTENT_SCHEME } from './extension';
@@ -12,9 +13,73 @@ import {
 import { buildGraph } from './graph/build';
 import { diffGraphs } from './graph/diff';
 import { applyPlanOverlay } from './graph/plan';
-import type { GraphData, TfBlock, TfvarValue } from './graph/types';
+import type { GraphData, GraphNode, TfBlock, TfvarValue } from './graph/types';
 import { parseTerraformFile } from './parser/hcl';
 import { parseTfvars } from './parser/tfvars';
+
+const IGNORED_SEGMENT = /(^|\/)(\.terraform|\.terragrunt-cache|node_modules|\.git)(\/|$)/;
+const READ_CONCURRENCY = 64;
+const FIND_EXCLUDE_GLOB = '**/{.terraform,.terragrunt-cache,node_modules,.git}/**';
+
+interface CachedFile {
+  rel: string;
+  dir: string;
+  uri: vscode.Uri;
+  blocks: TfBlock[];
+  configRefs: string[];
+  tfvars?: Record<string, string>;
+}
+
+async function runBatched<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += limit) {
+    await Promise.all(items.slice(i, i + limit).map(fn));
+  }
+}
+
+async function hasGitEntry(dir: string): Promise<boolean> {
+  try {
+    await fs.stat(path.join(dir, '.git'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseEntry(rel: string, content: string, uri: vscode.Uri): CachedFile {
+  const dir = path.posix.dirname(rel);
+  if (rel.endsWith('.tf')) {
+    const parsed = parseTerraformFile(content, rel, dir);
+    return { rel, dir, uri, blocks: parsed.blocks, configRefs: parsed.configRefs };
+  }
+  if (rel.endsWith('.tfvars') || rel.endsWith('.tfvars.json')) {
+    return { rel, dir, uri, blocks: [], configRefs: [], tfvars: parseTfvars(content, rel) };
+  }
+  return { rel, dir, uri, blocks: [], configRefs: [] };
+}
+
+function buildGraphFromCached(cached: Iterable<CachedFile>): GraphData {
+  const sorted = [...cached].sort((a, b) => a.rel.localeCompare(b.rel));
+  const blocks: TfBlock[] = [];
+  const configRefsByDir = new Map<string, string[]>();
+  const tfvars: Record<string, TfvarValue[]> = {};
+
+  for (const entry of sorted) {
+    if (entry.blocks.length) blocks.push(...entry.blocks);
+    if (entry.configRefs.length) {
+      const prev = configRefsByDir.get(entry.dir);
+      if (prev) prev.push(...entry.configRefs);
+      else configRefsByDir.set(entry.dir, [...entry.configRefs]);
+    }
+    if (entry.tfvars) {
+      for (const [k, value] of Object.entries(entry.tfvars)) {
+        const key = `${entry.dir}|var.${k}`;
+        (tfvars[key] ??= []).push({ file: entry.rel, value });
+      }
+    }
+  }
+
+  return buildGraph(blocks, { configRefsByDir, tfvars });
+}
 
 type FromWebview =
   | { type: 'ready' }
@@ -62,7 +127,17 @@ export class TopViewPanel {
 
   private readonly disposables: vscode.Disposable[] = [];
   private graph: GraphData | undefined;
+  private nodesByFile = new Map<string, GraphNode[]>();
   private readonly files = new Map<string, vscode.Uri>();
+  private readonly fileCache = new Map<string, CachedFile>();
+  private readonly dirtyUris = new Map<string, vscode.Uri>();
+  private readonly deletedUris = new Set<string>();
+  private hasInitialScan = false;
+  private needsFullScan = true;
+  private needsBranches = true;
+  private refreshInFlight = false;
+  private pendingRefresh: { force: boolean; scan: boolean; branches: boolean } | null = null;
+  private disposed = false;
   private repo: GitRepoInfo | null = null;
   private compareRefs: { baseRef: string; targetRef: string } | null = null;
   private planOverlay: { fileName: string; rawJson: string } | null = null;
@@ -94,42 +169,112 @@ export class TopViewPanel {
     panel.webview.html = this.html();
 
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.{tf,tfvars,tfvars.json}');
+    const isIgnored = (uri: vscode.Uri) => {
+      const rel = vscode.workspace.asRelativePath(uri, true).replace(/\\/g, '/');
+      return IGNORED_SEGMENT.test(rel);
+    };
+    const onFileDirty = (uri: vscode.Uri) => {
+      if (isIgnored(uri)) return;
+      const key = uri.toString();
+      this.dirtyUris.set(key, uri);
+      this.deletedUris.delete(key);
+      this.scheduleRefresh();
+    };
+    const onFileDeleted = (uri: vscode.Uri) => {
+      if (isIgnored(uri)) return;
+      const key = uri.toString();
+      this.deletedUris.add(key);
+      this.dirtyUris.delete(key);
+      this.scheduleRefresh();
+    };
+
     this.disposables.push(
       watcher,
-      watcher.onDidChange(() => this.scheduleRefresh()),
-      watcher.onDidCreate(() => this.scheduleRefresh()),
-      watcher.onDidDelete(() => this.scheduleRefresh()),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => this.scheduleRefresh()),
+      watcher.onDidChange(onFileDirty),
+      watcher.onDidCreate(onFileDirty),
+      watcher.onDidDelete(onFileDeleted),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        this.needsFullScan = true;
+        this.needsBranches = true;
+        this.scheduleRefresh();
+      }),
       vscode.window.onDidChangeTextEditorSelection((e) => this.onSelection(e)),
       panel.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m)),
       panel.onDidDispose(() => this.dispose()),
     );
   }
 
-  private async readWorkingGraph(): Promise<GraphData> {
-    const uris = await vscode.workspace.findFiles(
-      '**/*.{tf,tfvars,tfvars.json}',
-      '**/{.terraform,node_modules,.git}/**',
-      5000,
-    );
-    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
-    const entries: { rel: string; content: string }[] = [];
-    this.files.clear();
+  private setGraph(next: GraphData) {
+    this.graph = next;
+    const byFile = new Map<string, GraphNode[]>();
+    for (const n of next.nodes) {
+      const list = byFile.get(n.file);
+      if (list) list.push(n);
+      else byFile.set(n.file, [n]);
+    }
+    this.nodesByFile = byFile;
+  }
 
-    await Promise.all(
-      uris.map(async (uri) => {
+  private async readWorkingGraph(force = false, scan = false): Promise<GraphData> {
+    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+    const doFullScan = force || scan || this.needsFullScan || !this.hasInitialScan;
+
+    if (force) {
+      this.fileCache.clear();
+      this.dirtyUris.clear();
+      this.deletedUris.clear();
+    }
+
+    const toRead: vscode.Uri[] = [];
+    if (doFullScan) {
+      const uris = await vscode.workspace.findFiles('**/*.{tf,tfvars,tfvars.json}', FIND_EXCLUDE_GLOB, 5000);
+      const presentKeys = new Set<string>();
+      for (const uri of uris) {
+        const key = uri.toString();
+        presentKeys.add(key);
+        if (force || !this.fileCache.has(key) || this.dirtyUris.has(key)) {
+          toRead.push(uri);
+        }
+      }
+      for (const key of this.fileCache.keys()) {
+        if (!presentKeys.has(key)) this.fileCache.delete(key);
+      }
+      this.dirtyUris.clear();
+      this.deletedUris.clear();
+      this.hasInitialScan = true;
+      this.needsFullScan = false;
+    } else {
+      for (const key of this.deletedUris) {
+        this.fileCache.delete(key);
+      }
+      this.deletedUris.clear();
+      for (const uri of this.dirtyUris.values()) {
+        toRead.push(uri);
+      }
+      this.dirtyUris.clear();
+    }
+
+    if (toRead.length) {
+      await runBatched(toRead, READ_CONCURRENCY, async (uri) => {
+        const key = uri.toString();
         const rel = vscode.workspace.asRelativePath(uri, multiRoot).replace(/\\/g, '/');
+        if (IGNORED_SEGMENT.test(rel)) return;
         try {
           const content = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
-          entries.push({ rel, content });
-          this.files.set(rel, uri);
+          this.fileCache.set(key, parseEntry(rel, content, uri));
         } catch (err) {
+          this.fileCache.delete(key);
           console.warn(`[topview] could not read ${rel}:`, err);
         }
-      }),
-    );
+      });
+    }
 
-    return buildGraphFromEntries(entries);
+    this.files.clear();
+    for (const entry of this.fileCache.values()) {
+      this.files.set(entry.rel, entry.uri);
+    }
+
+    return buildGraphFromCached(this.fileCache.values());
   }
 
   private async buildGraphForRef(ref: string, workingGraph?: GraphData): Promise<GraphData> {
@@ -159,19 +304,27 @@ export class TopViewPanel {
       if (repo) break;
     }
 
-    // Also probe parent directories of discovered .tf files (for workspaces wrapping nested git repos).
+    // Also probe subdirectories that actually contain a .git entry (for workspaces wrapping nested git repos).
     if (!repo && folders.length > 0 && this.files.size > 0) {
       const wsRoot = folders[0].uri.fsPath;
       const seenDirs = new Set<string>();
       for (const uri of this.files.values()) {
-        const dir = path.dirname(uri.fsPath);
-        if (seenDirs.has(dir)) continue;
-        seenDirs.add(dir);
-        repo = await discoverGitRepo(dir, wsRoot);
+        let dir = path.dirname(uri.fsPath);
+        while (dir.startsWith(wsRoot) && dir !== wsRoot && !seenDirs.has(dir)) {
+          seenDirs.add(dir);
+          if (await hasGitEntry(dir)) {
+            repo = await discoverGitRepo(dir, wsRoot);
+            if (repo) break;
+          }
+          const parent = path.dirname(dir);
+          if (parent === dir) break;
+          dir = parent;
+        }
         if (repo) break;
       }
     }
     this.repo = repo;
+    if (this.disposed) return;
 
     if (!repo) {
       void this.panel.webview.postMessage({
@@ -202,9 +355,59 @@ export class TopViewPanel {
     }
   }
 
-  async refresh() {
-    const workingGraph = await this.readWorkingGraph();
-    await this.sendBranches();
+  async refresh(opts: { force?: boolean; scan?: boolean; branches?: boolean } = {}) {
+    const req = {
+      force: !!opts.force,
+      scan: !!opts.scan,
+      branches: opts.branches ?? false,
+    };
+    if (this.refreshInFlight) {
+      if (this.pendingRefresh) {
+        this.pendingRefresh.force ||= req.force;
+        this.pendingRefresh.scan ||= req.scan;
+        this.pendingRefresh.branches ||= req.branches;
+      } else {
+        this.pendingRefresh = req;
+      }
+      return;
+    }
+
+    this.refreshInFlight = true;
+    try {
+      await this.runRefresh(req);
+      while (this.pendingRefresh && !this.disposed) {
+        const next = this.pendingRefresh;
+        this.pendingRefresh = null;
+        await this.runRefresh(next);
+      }
+    } finally {
+      this.refreshInFlight = false;
+    }
+  }
+
+  private async runRefresh(req: { force: boolean; scan: boolean; branches: boolean }) {
+    if (this.disposed) return;
+    const workingGraph = await this.readWorkingGraph(req.force, req.scan);
+    if (this.disposed) return;
+
+    const shouldLoadBranches = req.branches || req.force || this.needsBranches || (!!this.compareRefs && !this.repo);
+
+    // Send working graph right away when no overlays are active so git CLI calls don't block initial paint.
+    if (!this.compareRefs && !this.planOverlay) {
+      this.setGraph(workingGraph);
+      void this.panel.webview.postMessage({ type: 'graph', graph: this.graph });
+      if (shouldLoadBranches) {
+        this.needsBranches = false;
+        void this.sendBranches();
+      }
+      return;
+    }
+
+    if (shouldLoadBranches) {
+      this.needsBranches = false;
+      await this.sendBranches();
+      if (this.disposed) return;
+    }
 
     let nextGraph = workingGraph;
     if (this.compareRefs && this.repo) {
@@ -232,7 +435,8 @@ export class TopViewPanel {
       }
     }
 
-    this.graph = nextGraph;
+    if (this.disposed) return;
+    this.setGraph(nextGraph);
     void this.panel.webview.postMessage({ type: 'graph', graph: this.graph });
   }
 
@@ -265,8 +469,10 @@ export class TopViewPanel {
   private async onMessage(m: FromWebview) {
     switch (m.type) {
       case 'ready':
-      case 'refresh':
         void this.refresh();
+        break;
+      case 'refresh':
+        void this.refresh({ force: true, branches: true });
         break;
       case 'listBranches':
         void this.sendBranches();
@@ -359,7 +565,8 @@ export class TopViewPanel {
     const line = e.selections[0].active.line + 1;
     clearTimeout(this.cursorTimer);
     this.cursorTimer = setTimeout(() => {
-      const hit = this.graph?.nodes.find((n) => n.file === rel && line >= n.line && line <= n.endLine);
+      const candidates = this.nodesByFile.get(rel);
+      const hit = candidates?.find((n) => line >= n.line && line <= n.endLine);
       if (hit) void this.panel.webview.postMessage({ type: 'highlight', id: hit.id });
     }, 200);
   }
@@ -393,6 +600,7 @@ export class TopViewPanel {
   }
 
   private dispose() {
+    this.disposed = true;
     TopViewPanel.current = undefined;
     clearTimeout(this.refreshTimer);
     clearTimeout(this.cursorTimer);

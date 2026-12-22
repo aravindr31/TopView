@@ -76,9 +76,8 @@ function computePlanAttrDiffs(change: RawPlanChange | undefined): AttrDiff[] {
   return diffs;
 }
 
-function resolveModuleDir(graph: GraphData, moduleAddress?: string): string | null {
+function resolveModuleDir(byId: Map<string, GraphNode>, moduleAddress?: string): string | null {
   if (!moduleAddress) return '.';
-  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const parts = moduleAddress.split('.').filter((p) => p !== 'module');
   let curDir = '.';
   for (const rawPart of parts) {
@@ -110,10 +109,11 @@ export function applyPlanOverlay(graph: GraphData, rawJson: string, fileName: st
   }
 
   const byNodeId = new Map<string, PlanNodeInfo>();
+  const graphById = new Map(graph.nodes.map((n) => [n.id, n]));
 
   for (const rc of parsed.resource_changes) {
     if (!rc.type || !rc.name) continue;
-    const dir = resolveModuleDir(graph, rc.module_address);
+    const dir = resolveModuleDir(graphById, rc.module_address);
     if (!dir) continue;
     const addr = rc.mode === 'data' ? `data.${rc.type}.${rc.name}` : `${rc.type}.${rc.name}`;
     const nodeId = `${dir}|${addr}`;

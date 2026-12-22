@@ -91,11 +91,17 @@ export function buildGraph(input: TfBlock[], options?: BuildGraphOptions): Graph
 
   for (const b of blocks) {
     const to = nodeId(b.dir, b.id);
-    const explicit = new Set(b.dependsOn);
-    for (const ref of new Set([...b.refs, ...b.dependsOn])) {
+    const refSet = new Set(b.refs);
+    for (const ref of refSet) {
       const from = nodeId(b.dir, ref);
       if (!byKey.has(from)) continue; // only edges between declared objects in the same module
-      addEdge(from, to, explicit.has(ref) && !b.refs.includes(ref) ? 'depends_on' : 'ref');
+      addEdge(from, to, 'ref');
+    }
+    for (const ref of b.dependsOn) {
+      if (refSet.has(ref)) continue;
+      const from = nodeId(b.dir, ref);
+      if (!byKey.has(from)) continue;
+      addEdge(from, to, 'depends_on');
     }
 
     // Wire local module inputs: module.<x> -> <targetDir>|var.<input>

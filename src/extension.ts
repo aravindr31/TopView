@@ -21,7 +21,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(GIT_CONTENT_SCHEME, gitContentProvider),
     vscode.commands.registerCommand('topview.open', () => TopViewPanel.createOrShow(ctx.extensionUri)),
-    vscode.commands.registerCommand('topview.refresh', () => TopViewPanel.current?.refresh()),
+    vscode.commands.registerCommand('topview.refresh', () => TopViewPanel.current?.refresh({ force: true, branches: true })),
   );
 }
 

@@ -1,4 +1,4 @@
-import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Background,
   Controls,
@@ -29,11 +29,16 @@ const WORKING_TREE_REF = '__WORKING__';
 type BranchInfo = { name: string; kind: 'local' | 'remote'; isCurrent: boolean };
 type BranchesInfo = { isRepo: boolean; currentBranch: string | null; branches: BranchInfo[] };
 
-type NodeState = 'normal' | 'selected' | 'related' | 'dim';
+type NodeState = 'normal' | 'selected' | 'related' | 'matched' | 'dim';
 type TfData = { n: GraphNode; color: string; state: NodeState; inCompare: boolean; inPlan: boolean };
 type LabelData = { text: string; color: string };
 type TfFlowNode = Node<TfData, 'tf'>;
 type LabelFlowNode = Node<LabelData, 'label'>;
+
+const LARGE_GRAPH_NODE_THRESHOLD = 300;
+const LARGE_GRAPH_EDGE_THRESHOLD = 500;
+const MINIMAP_NODE_THRESHOLD = 500;
+const MAX_SEARCH_DROPDOWN = 12;
 
 const DIFF_LABELS: Record<Exclude<NodeDiffStatus, 'unchanged'>, string> = {
   added: '+ Added',
@@ -64,7 +69,7 @@ function resolveModuleDir(callerDir: string, source?: string): string | null {
   return out.length ? out.join('/') : '.';
 }
 
-function TfNodeView({ data }: NodeProps<TfFlowNode>) {
+const TfNodeView = memo(function TfNodeView({ data }: NodeProps<TfFlowNode>) {
   const { n, color, state, inCompare, inPlan } = data;
   const diffStatus = n.diff?.status;
   const planAction = n.plan?.action;
@@ -113,16 +118,16 @@ function TfNodeView({ data }: NodeProps<TfFlowNode>) {
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
   );
-}
+});
 
-function GroupLabel({ data }: NodeProps<LabelFlowNode>) {
+const GroupLabel = memo(function GroupLabel({ data }: NodeProps<LabelFlowNode>) {
   return (
     <div className="group-label" style={{ ['--accent' as string]: data.color }}>
       <span className="dot" />
       {data.text}
     </div>
   );
-}
+});
 
 const nodeTypes = { tf: TfNodeView, label: GroupLabel };
 
@@ -139,11 +144,33 @@ function useColorMode() {
   return mode;
 }
 
-const matches = (n: GraphNode, q: string) =>
-  n.label.toLowerCase().includes(q) ||
-  n.sub.toLowerCase().includes(q) ||
-  Object.values(n.attrs).some((v) => v.toLowerCase().includes(q)) ||
-  Object.values(n.nestedAttrs ?? {}).some((v) => v.toLowerCase().includes(q));
+function buildSearchText(n: GraphNode): string {
+  const parts: string[] = [n.label, n.sub, n.id, n.dir, n.file, n.group, n.kind];
+  const sep = n.id.indexOf('|');
+  if (sep !== -1) parts.push(n.id.slice(sep + 1));
+  if (n.source) parts.push(n.source);
+  if (n.multi) parts.push(n.multi);
+  for (const [k, v] of Object.entries(n.attrs)) {
+    parts.push(k, v);
+  }
+  if (n.nestedAttrs) {
+    for (const [k, v] of Object.entries(n.nestedAttrs)) {
+      parts.push(k, v);
+    }
+  }
+  return parts.join('\n').toLowerCase();
+}
+
+const markerCache = new Map<string, { type: MarkerType.ArrowClosed; width: number; height: number; color?: string }>();
+function getMarker(color?: string) {
+  const key = color ?? '';
+  let m = markerCache.get(key);
+  if (!m) {
+    m = { type: MarkerType.ArrowClosed, width: 14, height: 14, color };
+    markerCache.set(key, m);
+  }
+  return m;
+}
 
 function pickDefaultBase(info: BranchesInfo): string {
   const preferred = ['main', 'master', 'develop'];
@@ -162,8 +189,23 @@ function Shell() {
   const [hidden, setHidden] = useState<string[]>(saved.hidden ?? ['Variables & locals']);
   const [dir, setDir] = useState<string>(saved.dir ?? '*');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [matchCursor, setMatchCursor] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
+  const queryRef = useRef('');
+  queryRef.current = query;
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      return;
+    }
+    const t = setTimeout(() => setDebouncedQuery(trimmed), 120);
+    return () => clearTimeout(t);
+  }, [query]);
 
   const [branchesInfo, setBranchesInfo] = useState<BranchesInfo | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -181,6 +223,7 @@ function Shell() {
         setGraph(m.graph as GraphData);
         setCompareError(null);
       } else if (m?.type === 'highlight') {
+        if (queryRef.current.trim()) return;
         setSelected(m.id);
         setFocusId(m.id);
       } else if (m?.type === 'branches') {
@@ -222,17 +265,54 @@ function Shell() {
   const inPlan = !!graph?.plan;
   const colors = useMemo(() => new Map((graph?.groups ?? []).map((g) => [g.name, g.color])), [graph]);
   const nodeById = useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
+  const hiddenSet = useMemo(() => new Set(hidden), [hidden]);
+  const searchIndex = useMemo(() => {
+    const idx = new Map<string, string>();
+    for (const n of graph?.nodes ?? []) idx.set(n.id, buildSearchText(n));
+    return idx;
+  }, [graph]);
+  const { upstreamByNode, downstreamByNode } = useMemo(() => {
+    const up = new Map<string, string[]>();
+    const down = new Map<string, string[]>();
+    for (const e of graph?.edges ?? []) {
+      (up.get(e.to) ?? up.set(e.to, []).get(e.to)!).push(e.from);
+      (down.get(e.from) ?? down.set(e.from, []).get(e.from)!).push(e.to);
+    }
+    return { upstreamByNode: up, downstreamByNode: down };
+  }, [graph]);
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, { total: number; directChanges: number }>();
+    for (const n of graph?.nodes ?? []) {
+      if (dir !== '*' && n.dir !== dir) continue;
+      let entry = counts.get(n.group);
+      if (!entry) {
+        entry = { total: 0, directChanges: 0 };
+        counts.set(n.group, entry);
+      }
+      entry.total++;
+      if (
+        inCompare &&
+        n.diff &&
+        (n.diff.status === 'added' || n.diff.status === 'modified' || n.diff.status === 'removed')
+      ) {
+        entry.directChanges++;
+      }
+    }
+    return counts;
+  }, [graph, dir, inCompare]);
   const visible = useMemo(
-    () => (graph ? filterGraph(graph, new Set(hidden), dir, onlyChanged, onlyIssues) : null),
-    [graph, hidden, dir, onlyChanged, onlyIssues],
+    () => (graph ? filterGraph(graph, hiddenSet, dir, onlyChanged, onlyIssues) : null),
+    [graph, hiddenSet, dir, onlyChanged, onlyIssues],
   );
+  const groupOrder = useMemo(() => (graph?.groups ?? []).map((g) => g.name), [graph]);
   const layout = useMemo(
-    () => (visible && graph ? layoutGraph(visible, graph.groups.map((g) => g.name)) : null),
-    [visible, graph],
+    () => (visible ? layoutGraph(visible, groupOrder) : null),
+    [visible, groupOrder],
   );
+  const visibleNodeIdSet = useMemo(() => new Set((visible?.nodes ?? []).map((n) => n.id)), [visible]);
   const related = useMemo(
-    () => (visible && selected && visible.nodes.some((n) => n.id === selected) ? relatedTo(visible, selected) : null),
-    [visible, selected],
+    () => (visible && selected && visibleNodeIdSet.has(selected) ? relatedTo(visible, selected) : null),
+    [visible, selected, visibleNodeIdSet],
   );
 
   // Fit the view when the *shape* of the graph changes, not on every re-parse.
@@ -240,9 +320,10 @@ function Shell() {
   useEffect(() => {
     if (!layout || layout.key === lastKey.current) return;
     lastKey.current = layout.key;
+    if (focusId) return;
     const t = setTimeout(() => rf.fitView({ padding: 0.15, duration: 200 }), 50);
     return () => clearTimeout(t);
-  }, [layout, rf]);
+  }, [layout, focusId, rf]);
 
   useEffect(() => {
     if (!focusId || !layout) return;
@@ -251,14 +332,69 @@ function Shell() {
     setFocusId(null);
   }, [focusId, layout, rf]);
 
-  const q = query.trim().toLowerCase();
+  const queryTokens = useMemo(() => debouncedQuery.toLowerCase().split(/\s+/).filter(Boolean), [debouncedQuery]);
+  const isSearching = queryTokens.length > 0;
+
+  const { visibleMatches, hiddenMatches, matchedIdSet } = useMemo(() => {
+    if (!graph || !queryTokens.length) {
+      return { visibleMatches: [] as GraphNode[], hiddenMatches: [] as GraphNode[], matchedIdSet: null as Set<string> | null };
+    }
+    const qLower = queryTokens.join(' ');
+    const rankOf = (n: GraphNode): number => {
+      const label = n.label.toLowerCase();
+      const sep = n.id.indexOf('|');
+      const addr = (sep !== -1 ? n.id.slice(sep + 1) : n.id).toLowerCase();
+      if (label === qLower || addr === qLower) return 0;
+      if (label.startsWith(qLower) || addr.startsWith(qLower)) return 1;
+      if (label.includes(qLower) || addr.includes(qLower) || n.sub.toLowerCase().includes(qLower) || n.file.toLowerCase().includes(qLower)) return 2;
+      return 3;
+    };
+    const vis: { n: GraphNode; rank: number }[] = [];
+    const hid: { n: GraphNode; rank: number }[] = [];
+    const set = new Set<string>();
+    for (const n of graph.nodes) {
+      const hay = searchIndex.get(n.id);
+      if (!hay) continue;
+      let ok = true;
+      for (const tok of queryTokens) {
+        if (!hay.includes(tok)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      set.add(n.id);
+      const item = { n, rank: rankOf(n) };
+      if (visibleNodeIdSet.has(n.id)) vis.push(item);
+      else hid.push(item);
+    }
+    const cmp = (a: { n: GraphNode; rank: number }, b: { n: GraphNode; rank: number }) =>
+      a.rank - b.rank || a.n.label.localeCompare(b.n.label) || a.n.id.localeCompare(b.n.id);
+    vis.sort(cmp);
+    hid.sort(cmp);
+    return { visibleMatches: vis.map((x) => x.n), hiddenMatches: hid.map((x) => x.n), matchedIdSet: set };
+  }, [graph, queryTokens, searchIndex, visibleNodeIdSet]);
+
+  useEffect(() => {
+    setMatchCursor(0);
+  }, [debouncedQuery]);
+
+  const safeMatchIndex = visibleMatches.length ? ((matchCursor % visibleMatches.length) + visibleMatches.length) % visibleMatches.length : 0;
+  const activeMatchId = isSearching && visibleMatches.length ? visibleMatches[safeMatchIndex].id : null;
+  const isLargeView = (visible?.nodes.length ?? 0) > LARGE_GRAPH_NODE_THRESHOLD;
+  const isLargeEdges = (visible?.edges.length ?? 0) > LARGE_GRAPH_EDGE_THRESHOLD;
 
   const flowNodes = useMemo(() => {
     if (!visible || !layout) return [] as (TfFlowNode | LabelFlowNode)[];
     const tf: TfFlowNode[] = visible.nodes.map((n) => {
       let state: NodeState = 'normal';
-      if (related) state = n.id === selected ? 'selected' : related.nodes.has(n.id) ? 'related' : 'dim';
-      else if (q && !matches(n, q)) state = 'dim';
+      if (matchedIdSet) {
+        if (n.id === activeMatchId || n.id === selected) state = 'selected';
+        else if (matchedIdSet.has(n.id)) state = 'matched';
+        else state = 'dim';
+      } else if (related) {
+        state = n.id === selected ? 'selected' : related.nodes.has(n.id) ? 'related' : 'dim';
+      }
       return {
         id: n.id,
         type: 'tf',
@@ -275,12 +411,13 @@ function Shell() {
       data: { text: `${l.group} (${l.count} not linked)`, color: colors.get(l.group) ?? '#888' },
     }));
     return [...labels, ...tf];
-  }, [visible, layout, related, selected, q, colors, inCompare, inPlan]);
+  }, [visible, layout, related, selected, matchedIdSet, activeMatchId, colors, inCompare, inPlan]);
 
   const flowEdges = useMemo<Edge[]>(() => {
     if (!visible) return [];
+    const edgeType = isLargeEdges ? 'default' : 'smoothstep';
     return visible.edges.map((e) => {
-      const active = related?.edges.has(e.id) ?? false;
+      const active = !isSearching && (related?.edges.has(e.id) ?? false);
       const fromNode = nodeById.get(e.from);
       const fromChanged =
         (inCompare && (fromNode?.diff?.status ?? 'unchanged') !== 'unchanged') ||
@@ -288,7 +425,7 @@ function Shell() {
       let stroke: string | undefined;
       let strokeDasharray: string | undefined = e.kind === 'depends_on' || e.bridged ? '5 4' : undefined;
       let strokeWidth = active ? 2.2 : 1.4;
-      let opacity = related && !active ? 0.12 : 1;
+      let opacity = isSearching ? 0.14 : related && !active ? 0.12 : 1;
 
       if (inCompare) {
         if (e.diffStatus === 'added') {
@@ -301,14 +438,14 @@ function Shell() {
         } else if (fromChanged) {
           stroke = '#4aa8e0';
           strokeWidth = active ? 2.4 : 1.7;
-        } else if (!related) {
+        } else if (!related && !isSearching) {
           opacity = 0.35;
         }
       } else if (inPlan) {
         if (fromChanged) {
           stroke = '#4aa8e0';
           strokeWidth = active ? 2.4 : 1.7;
-        } else if (!related) {
+        } else if (!related && !isSearching) {
           opacity = 0.35;
         }
       } else if (e.kind === 'module') {
@@ -320,8 +457,8 @@ function Shell() {
         id: e.id,
         source: e.from,
         target: e.to,
-        type: 'smoothstep',
-        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: stroke },
+        type: edgeType,
+        markerEnd: getMarker(stroke),
         style: {
           strokeDasharray,
           strokeWidth,
@@ -330,10 +467,21 @@ function Shell() {
         },
       };
     });
-  }, [visible, related, inCompare, inPlan, nodeById]);
+  }, [visible, related, isSearching, isLargeEdges, inCompare, inPlan, nodeById]);
 
-  const dirNodes = useMemo(() => (graph?.nodes ?? []).filter((n) => dir === '*' || n.dir === dir), [graph, dir]);
-  const selectedNode = useMemo(() => graph?.nodes.find((n) => n.id === selected) ?? null, [graph, selected]);
+  const selectedNode = useMemo(() => (selected ? nodeById.get(selected) ?? null : null), [nodeById, selected]);
+
+  const jumpToMatch = useCallback(
+    (delta: number) => {
+      if (!visibleMatches.length) return;
+      const nextIdx = (((matchCursor + delta) % visibleMatches.length) + visibleMatches.length) % visibleMatches.length;
+      setMatchCursor(nextIdx);
+      const target = visibleMatches[nextIdx];
+      setSelected(target.id);
+      setFocusId(target.id);
+    },
+    [visibleMatches, matchCursor],
+  );
 
   const toggleGroup = (name: string) =>
     setHidden((h) => (h.includes(name) ? h.filter((x) => x !== name) : [...h, name]));
@@ -399,13 +547,122 @@ function Shell() {
             </option>
           ))}
         </select>
-        <input
-          type="search"
-          placeholder="Filter by name, type or attribute"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label="Filter"
-        />
+        <div className="search-wrap">
+          <input
+            type="search"
+            placeholder="Search name, type, file or attribute"
+            value={query}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setTimeout(() => setSearchFocused(false), 150)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setQuery(next);
+              if (next.trim() && selected) setSelected(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setQuery('');
+                setDebouncedQuery('');
+                setSearchFocused(false);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const trimmed = query.trim();
+                if (trimmed !== debouncedQuery) {
+                  setDebouncedQuery(trimmed);
+                } else if (visibleMatches.length) {
+                  jumpToMatch(e.shiftKey ? -1 : 1);
+                }
+              }
+            }}
+            aria-label="Search"
+          />
+          {isSearching && (
+            <span className="search-meta" aria-live="polite">
+              {visibleMatches.length > 0
+                ? `${safeMatchIndex + 1}/${visibleMatches.length}`
+                : hiddenMatches.length > 0
+                  ? `0 (${hiddenMatches.length} hidden)`
+                  : '0'}
+              {visibleMatches.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className="search-nav"
+                    title="Previous match (Shift+Enter)"
+                    aria-label="Previous match"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => jumpToMatch(-1)}
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    className="search-nav"
+                    title="Next match (Enter)"
+                    aria-label="Next match"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => jumpToMatch(1)}
+                  >
+                    ›
+                  </button>
+                </>
+              )}
+            </span>
+          )}
+          {searchFocused && isSearching && (visibleMatches.length > 0 || hiddenMatches.length > 0) && (
+            <div className="search-menu" role="listbox" aria-label="Search results">
+              {visibleMatches.slice(0, MAX_SEARCH_DROPDOWN).map((n, i) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  role="option"
+                  aria-selected={n.id === activeMatchId}
+                  className={n.id === activeMatchId ? 'active' : undefined}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setMatchCursor(i);
+                    pickNode(n.id);
+                    setSearchFocused(false);
+                  }}
+                >
+                  <span className="search-item-label">{n.label}</span>
+                  <span className="meta">
+                    {n.sub} · {n.file}:{n.line}
+                  </span>
+                </button>
+              ))}
+              {visibleMatches.length > MAX_SEARCH_DROPDOWN && (
+                <div className="search-more">
+                  +{visibleMatches.length - MAX_SEARCH_DROPDOWN} more shown matches (use Enter / ‹ ›)
+                </div>
+              )}
+              {hiddenMatches.length > 0 && (
+                <>
+                  <div className="search-section">Hidden by group/directory filter ({hiddenMatches.length})</div>
+                  {hiddenMatches.slice(0, 6).map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      className="search-hidden-item"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        pickNode(n.id);
+                        setSearchFocused(false);
+                      }}
+                    >
+                      <span className="search-item-label">{n.label}</span>
+                      <span className="meta">
+                        {n.group} · {n.file}:{n.line}
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+        </div>
         <button onClick={() => vscode.postMessage({ type: 'refresh' })}>Refresh</button>
         <button
           className={`compare-toggle ${compareOpen || inCompare ? 'active' : ''}`}
@@ -488,8 +745,9 @@ function Shell() {
             </div>
           )}
         </div>
-        <span className="count">
+        <span className="count" title={visible?.skippedBridges ? 'Dense hidden hub locals/variables were not bridged to keep layout fast.' : undefined}>
           {visible?.nodes.length ?? 0} shown, {visible?.edges.length ?? 0} links
+          {visible?.skippedBridges ? ` · ${visible.skippedBridges} dense hub${visible.skippedBridges === 1 ? '' : 's'} simplified` : ''}
         </span>
       </header>
 
@@ -626,15 +884,11 @@ function Shell() {
 
       <nav className="chips" aria-label="Groups">
         {graph.groups.map((g) => {
-          const groupNodes = dirNodes.filter((n) => n.group === g.name);
-          const count = groupNodes.length;
+          const entry = groupCounts.get(g.name);
+          const count = entry?.total ?? 0;
           if (!count) return null;
-          const off = hidden.includes(g.name);
-          const directChanges = inCompare
-            ? groupNodes.filter(
-                (n) => n.diff && (n.diff.status === 'added' || n.diff.status === 'modified' || n.diff.status === 'removed'),
-              ).length
-            : 0;
+          const off = hiddenSet.has(g.name);
+          const directChanges = entry?.directChanges ?? 0;
           return (
             <button
               key={g.name}
@@ -655,7 +909,7 @@ function Shell() {
         })}
       </nav>
 
-      <main className="canvas">
+      <main className={`canvas${isLargeView ? ' large-graph' : ''}`}>
         {graph.nodes.length === 0 ? (
           <div className="empty">
             No Terraform files found in this workspace. Open a folder that contains .tf files and choose Refresh.
@@ -676,10 +930,11 @@ function Shell() {
             colorMode={colorMode}
             nodesDraggable={false}
             nodesConnectable={false}
+            onlyRenderVisibleElements
             minZoom={0.05}
             onNodeClick={(_, n) => n.type === 'tf' && setSelected(n.id)}
             onNodeDoubleClick={(_, n) => {
-              const g = graph.nodes.find((x) => x.id === n.id);
+              const g = nodeById.get(n.id);
               if (!g) return;
               if (graph.compare && g.diff && g.diff.status !== 'unchanged' && g.diff.status !== 'impacted') {
                 vscode.postMessage({
@@ -697,11 +952,14 @@ function Shell() {
             onPaneClick={() => {
               setSelected(null);
               setExportOpen(false);
+              setSearchFocused(false);
             }}
           >
             <Background gap={24} />
             <Controls showInteractive={false} />
-            <MiniMap pannable zoomable nodeColor={(n) => (n.data as Partial<TfData>)?.color ?? 'transparent'} />
+            {flowNodes.length <= MINIMAP_NODE_THRESHOLD && (
+              <MiniMap pannable zoomable nodeColor={(n) => (n.data as Partial<TfData>)?.color ?? 'transparent'} />
+            )}
           </ReactFlow>
         )}
 
@@ -881,8 +1139,20 @@ function Shell() {
               </div>
             ) : null}
 
-            <Links title="Depends on" node={selectedNode} graph={graph} dir="up" onPick={pickNode} />
-            <Links title="Used by" node={selectedNode} graph={graph} dir="down" onPick={pickNode} />
+            <Links
+              title="Depends on"
+              node={selectedNode}
+              ids={upstreamByNode.get(selectedNode.id)}
+              nodeById={nodeById}
+              onPick={pickNode}
+            />
+            <Links
+              title="Used by"
+              node={selectedNode}
+              ids={downstreamByNode.get(selectedNode.id)}
+              nodeById={nodeById}
+              onPick={pickNode}
+            />
 
             <h3>Attributes</h3>
             <dl>
@@ -917,14 +1187,12 @@ function Shell() {
 function Links(props: {
   title: string;
   node: GraphNode;
-  graph: GraphData;
-  dir: 'up' | 'down';
+  ids: string[] | undefined;
+  nodeById: Map<string, GraphNode>;
   onPick: (id: string) => void;
 }) {
-  const ids = props.graph.edges
-    .filter((e) => (props.dir === 'up' ? e.to === props.node.id : e.from === props.node.id))
-    .map((e) => (props.dir === 'up' ? e.from : e.to));
-  const nodes = ids.map((id) => props.graph.nodes.find((n) => n.id === id)).filter((n): n is GraphNode => !!n);
+  if (!props.ids?.length) return null;
+  const nodes = props.ids.map((id) => props.nodeById.get(id)).filter((n): n is GraphNode => !!n);
   if (!nodes.length) return null;
   return (
     <>
